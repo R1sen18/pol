@@ -189,9 +189,11 @@ Per committed batch, in one database transaction:
 4. For rows actually inserted: add to `wallet_token_stats`.
 5. For transactions whose rows were all inserted in this batch: derive
    counterparty pairs and add to `pair_daily`. Two rows: one pair. More than
-   two rows: the taker is the single row whose size equals the sum of the
-   others within 0.01 shares per other row; pairs are taker with each other
-   row. A pair's shares and cash are those of the non-taker row (with two
+   two rows: the taker is the row whose size is at least the sum of the
+   others and exceeds it by at most 0.01 shares per other row (the bound is
+   one-sided because unserved fills below 0.01 shares can only make the
+   others fall short; a symmetric bound is ambiguous next to a 0.01-share
+   fill); pairs are taker with each other row. A pair's shares and cash are those of the non-taker row (with two
    rows: the row with the larger wallet address). A transaction with one row, with no identifiable taker, or with only
    some rows newly inserted is not paired and is counted (`unpaired_tx`,
    `mixed_tx`).

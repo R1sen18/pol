@@ -1,6 +1,7 @@
 """Rate-limited JSON HTTP client with retries for the Polymarket APIs."""
 
 import json
+import math
 import time
 from collections.abc import Callable, Sequence
 from decimal import Decimal
@@ -31,9 +32,13 @@ def _retry_after(response: httpx.Response) -> float:
     if value is None:
         return DEFAULT_RETRY_AFTER
     try:
-        return max(float(value), 0.0)
+        seconds = float(value)
     except ValueError:
+        # An HTTP date or other text; the API documents seconds.
         return DEFAULT_RETRY_AFTER
+    if not math.isfinite(seconds):
+        return DEFAULT_RETRY_AFTER
+    return max(seconds, 0.0)
 
 
 def _error_from(response: httpx.Response) -> ApiError:

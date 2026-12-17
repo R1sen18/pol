@@ -34,6 +34,17 @@ contract as served at `https://data-api.polymarket.com/v2/openapi.json`
 - `outcome_index: 999` means the outcome could not be labeled.
 - Errors are JSON: `{"error", "code", "retryable", "trace_id"}`. `429` and `503`
   carry `Retry-After` (seconds).
+- 2026-12-17 (review probe on `/v2/trades`): a cursor the API cannot use
+  (`cursor=abc`, an empty value, or a real cursor with an altered payload,
+  that is a signature mismatch) is answered with `400` and
+  `{"error": "invalid cursor", "code": "invalid_request", "retryable": false}`.
+  Every other `400` probed (`offset=10`, `limit=5000`) carries the same `code`,
+  so only the status and the `error` text tell them apart. A cursor is
+  base64url JSON with a seek anchor (`ts`, `sq`), the page size and a
+  signature. A 7-minute-old cursor still worked; whether cursors ever expire
+  was not observed. Re-sending a cursor with another `taker_only` value or
+  with `limit` is a `200` (the feed re-anchors silently, as the vendored spec
+  warns), so the reader must keep its filters fixed itself.
 
 ## GET /v2/trades
 
@@ -82,6 +93,26 @@ Observed on the live feed:
   malformed. `v1_ctf` markets carry ordinary hash ids.
 - In 290 transactions with more than two rows (3000-row sample, 2026-12-17)
   every one had exactly one row whose size equaled the sum of the others.
+- 2026-12-17 (review, 10,000 rows): 64-character condition ids were 106 rows
+  (32 distinct ids). All had the prefix `0x03`, an empty `outcome`,
+  `outcome_index` 999 and a title joined with " AND ". For such an id
+  `/v2/tokens` (by `token_id` and by `condition`) and Gamma `/markets/keyset`
+  return an empty list and `/v2/resolutions` answers `400`, so the scanner
+  stores these markets but cannot enrich or resolve them. Every id in the
+  sample was lowercase hex of 66 or 64 characters. The share of 66-character
+  rows was 98.9, 99.1, 99.2 and 99.7 percent in four samples of 3,000 to
+  10,000 rows, so a 99 percent threshold fails by chance; the live test now
+  asserts the two forms and a majority of the 66-character form.
+- 2026-12-17 (review, same sample, 1005 transactions with more than two rows):
+  the taker's size equaled the sum of the other sizes exactly in every one.
+  Fills of exactly 0.01 shares are served. A symmetric tolerance of 0.01
+  shares per other row makes a second row qualify next to a 0.01-share fill
+  (sizes 10.01, 0.01, 10.0: 3 of 1005 here; a 3000-row sample minutes earlier
+  scored 284 of 286 under the symmetric bound, close to the test's 0.99).
+  The pairing rule and its live test therefore use the one-sided bound
+  `0 <= size - sum(others) <= tolerance`, which matched 1005 of 1005 and, in
+  a later 3000-row sample, 304 of 304. All 2742 two-row transactions had the
+  same size on both rows.
 - Volume (single sample, Thursday 11:00 UTC): about 21.7 rows per second with
   `taker_only=false` (about 1.9 million rows per day), about 8.7 per second
   with `taker_only=true`. Median row value 4.80 USD. A 1000-row page is about

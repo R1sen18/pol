@@ -49,6 +49,29 @@ def test_503_without_header_waits_default():
     assert sleeps == [5.0]
 
 
+@pytest.mark.parametrize("value", ["Wed, 21 Oct 2026 07:28:00 GMT", "soon", "", "nan", "inf"])
+def test_unusable_retry_after_waits_default(value):
+    client, sleeps, _ = make_client(
+        [
+            httpx.Response(429, headers={"Retry-After": value}, json={"error": "slow down"}),
+            httpx.Response(200, json={"data": []}),
+        ]
+    )
+    assert client.get_json("/x") == {"data": []}
+    assert sleeps == [5.0]
+
+
+def test_429_after_max_retries_raises_api_error():
+    client, sleeps, requests = make_client(
+        [httpx.Response(429, headers={"Retry-After": "2"}, json={"code": "rate_limited"})],
+        max_retries=2,
+    )
+    with pytest.raises(ApiError) as e:
+        client.get_json("/x")
+    assert e.value.status == 429 and e.value.code == "rate_limited"
+    assert sleeps == [2.0, 2.0] and len(requests) == 3 and client.retries == 2
+
+
 def test_500_backs_off_exponentially_then_raises():
     client, sleeps, requests = make_client([httpx.Response(500, text="boom")], max_retries=3)
     with pytest.raises(ApiError) as e:
@@ -67,8 +90,9 @@ def test_transport_error_is_retried():
 
 def test_transport_error_after_max_retries_raises_api_error():
     client, sleeps, _ = make_client([httpx.ReadTimeout("slow")], max_retries=2)
-    with pytest.raises(ApiError):
+    with pytest.raises(ApiError) as e:
         client.get_json("/x")
+    assert e.value.status == 0 and e.value.code is None and "ReadTimeout" in e.value.message
     assert sleeps == [1.0, 2.0]
 
 
@@ -106,6 +130,21 @@ def test_min_interval_is_respected():
     client.get_json("/x")
     client.get_json("/x")
     assert sleeps == [pytest.approx(0.15)]
+
+
+def test_retry_waits_at_least_min_interval_after_the_failed_request():
+    # request at 10.0 fails; the retry sleep is recorded but the fake clock has only reached 10.1
+    times = iter([10.0, 10.1, 10.2])
+    client, sleeps, _ = make_client(
+        [
+            httpx.Response(429, headers={"Retry-After": "0"}, json={"error": "slow down"}),
+            httpx.Response(200, json={"data": []}),
+        ],
+        min_interval=0.2,
+        clock=lambda: next(times),
+    )
+    client.get_json("/x")
+    assert sleeps == [0.0, pytest.approx(0.1)]
 
 
 def test_request_url_params_and_headers():

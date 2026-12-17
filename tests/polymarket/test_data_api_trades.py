@@ -35,6 +35,12 @@ def serve_fixtures(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, content=body, headers={"Content-Type": "application/json"})
 
 
+def test_recorded_fixtures_are_ascii():
+    # Repository rule: ASCII only. record_fixtures.py escapes other characters as \uXXXX.
+    for path in sorted(FIXTURES.parent.rglob("*.json")):
+        assert path.read_bytes().isascii(), path
+
+
 def test_first_page_parses_rows():
     api, _ = make_api(serve_fixtures)
     page = api.fetch_trades_page()

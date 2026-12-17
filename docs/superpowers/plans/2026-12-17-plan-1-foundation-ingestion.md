@@ -213,11 +213,11 @@ git add -A && git commit -m "Add database schema, migration, partition helpers a
 - Produces: `class DataApi` with `__init__(self, client: ApiClient, *, page_limit: int = 1000)` and `fetch_trades_page(self, cursor: str | None = None) -> TradePage` (always sends `taker_only=false`; sends `limit` only when `cursor` is `None`). A `400` answer to a request that carried a cursor raises `CursorRejected`.
 - Produces: `make_trade_row(**overrides) -> TradeRow` with defaults: wallet `0x` + `"a" * 40`, side `BUY`, token `"1"`, condition `0x` + `"c" * 64`, size `Decimal("10")`, price `Decimal("0.5")`, timestamp `1_797_500_000`, transaction hash `0x` + `"1" * 64`, outcome `"Yes"`, index 0, empty strings elsewhere.
 
-Retry rules (spec 7.1): `429` or `503` waits `Retry-After` seconds (5 when absent) and retries; other `5xx` and `httpx.TransportError` retry after 1, 2, 4, 8, 16, 32 seconds; at most `max_retries` retries, then `ApiError`. Other `4xx` raise at once with `code` and `message` from the JSON error body. Before each request wait until `min_interval` has passed since the previous one.
+Retry rules (spec 7.1): `429` or `503` waits `Retry-After` seconds (5 when absent or not a finite number of seconds, for example an HTTP date) and retries; other `5xx` and `httpx.TransportError` retry after 1, 2, 4, 8, 16, 32 seconds; at most `max_retries` retries, then `ApiError` with the last HTTP status, or with status 0 when no response was received. Other `4xx` raise at once with `code` and `message` from the JSON error body. Before each request wait until `min_interval` has passed since the previous one.
 
 - [x] **Step 1: Record fixtures**
 
-`scripts/record_fixtures.py` fetches two consecutive pages of `/v2/trades?taker_only=false&limit=50` and writes them unchanged to the two fixture files. Run it once: `uv run python scripts/record_fixtures.py`. If the network refuses `data-api.polymarket.com`, stop and report; do not hand-write fixtures.
+`scripts/record_fixtures.py` fetches two consecutive pages of `/v2/trades?taker_only=false&limit=50` and writes them to the two fixture files through `ascii_json(body: bytes) -> bytes`, which leaves the content unchanged and only spells characters outside ASCII as `\uXXXX` escapes (repository rule: ASCII files only; number literals keep their exact text). Run it once: `uv run python scripts/record_fixtures.py`. If the network refuses `data-api.polymarket.com`, stop and report; do not hand-write fixtures.
 
 - [x] **Step 2: Write the failing tests**
 
@@ -270,9 +270,13 @@ def test_rejected_cursor_raises_cursor_rejected():
 # tests/live/test_trades_contract.py  (@pytest.mark.live, real API, 3 pages of 1000)
 def test_feed_is_sorted_descending(): ...
 def test_every_transaction_with_more_than_two_rows_has_one_size_sum_taker():
-    # share of such transactions with exactly one row whose size equals the sum of the others
-    # (tolerance 0.01 per other row) must be >= 0.99
-def test_condition_ids_are_66_chars_in_at_least_99_percent_of_rows(): ...
+    # share of such transactions with exactly one row r with
+    # 0 <= r.size - sum(other sizes) <= 0.01 * (number of other rows) must be >= 0.99
+    # (the pairing rule of Task 4; observed 2026-12-17: 1005 of 1005 and 304 of 304)
+def test_condition_ids_are_hex_of_66_or_64_chars():
+    # every id matches 0x + 64 hex or 0x + 62 hex (combo markets), and more than half of the
+    # rows carry the 66-character form (observed 98.9 to 99.7 percent). Ingest stores the id
+    # as opaque text; plan 2 leaves the 64-character ids out of /v2/resolutions.
 ```
 
 - [x] **Step 3: Run to verify failure**
@@ -313,7 +317,7 @@ git add -A && git commit -m "Add Polymarket HTTP client and trade feed reader"
 Pairing rule (spec 7.1 step 5). `rows` are all rows of one transaction hash.
 - Fewer than 2 rows: `None`.
 - Exactly 2 rows: one pair. The "other" row is the one with the larger `(proxy_wallet, token_id)`.
-- More than 2 rows: the taker is the single row whose `size` differs from the sum of the remaining sizes by at most `0.01 * (len(rows) - 1)`. No such row or more than one: `None`. One pair per remaining ("other") row.
+- More than 2 rows: the taker is the row with `0 <= size - sum(remaining sizes) <= 0.01 * (len(rows) - 1)`. At most one row can satisfy this. No such row: `None`. One pair per remaining ("other") row. The bound is one-sided on purpose: the feed leaves out fills below 0.01 shares, so the served other rows can only fall short of the taker. A symmetric bound (`abs(...)`) also accepts the row next to a 0.01-share fill and returned two candidates for 3 of 1005 live transactions on 2026-12-17 (sizes 10.01, 0.01, 10.0); in all 1005 the taker's size equaled the sum exactly.
 - For each pair: `wallet_lo, wallet_hi = sorted((taker_or_first.proxy_wallet, other.proxy_wallet))`, `condition_id = other.condition_id`, `shares = other.size`, `cash = other.size * other.price`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -355,6 +359,14 @@ def test_self_trade_pair_has_equal_wallets():
     rows = [make_trade_row(proxy_wallet=W1), make_trade_row(proxy_wallet=W1, side="SELL")]
     p = pair_transaction(rows)[0]
     assert p.wallet_lo == p.wallet_hi == W1
+
+def test_small_fill_next_to_the_taker_is_not_a_second_taker():
+    # seen live: with a symmetric tolerance the 10.0 row (10.0 vs 10.01 + 0.01) would qualify too
+    rows = [make_trade_row(proxy_wallet=W1, size=Decimal("10.01"), price=Decimal("0.997")),
+            make_trade_row(proxy_wallet=W2, size=Decimal("0.01"), price=Decimal("0.002"), token_id="2"),
+            make_trade_row(proxy_wallet=W3, size=Decimal("10.0"), price=Decimal("0.003"), token_id="2")]
+    pairs = pair_transaction(rows)
+    assert [(p.wallet_lo, p.wallet_hi, p.shares) for p in pairs] == [(W1, W2, Decimal("0.01")), (W1, W3, Decimal("10.0"))]
 
 def test_no_identifiable_taker_returns_none():
     rows = [make_trade_row(proxy_wallet=w, size=Decimal("5")) for w in (W1, W2, W3)]
