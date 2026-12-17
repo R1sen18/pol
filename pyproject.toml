@@ -31,7 +31,7 @@ packages = ["src/polscan"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-addopts = "-m 'not live'"
+addopts = "-m 'not live' --import-mode=importlib"
 markers = [
     "live: calls the real Polymarket API (run with pytest -m live)",
     "db: needs the PostgreSQL test database",
