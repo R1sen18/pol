@@ -63,6 +63,16 @@ wallets = Table(
         postgresql_using="gin",
         postgresql_ops={"pseudonym": "gin_trgm_ops"},
     ),
+    # The queue of `polscan.enrich.wallets`: only wallets with a pending request.
+    Index(
+        "ix_wallets_stats_pending",
+        "stats_requested_at",
+        "id",
+        postgresql_where=text(
+            "stats_requested_at IS NOT NULL "
+            "AND (stats_fetched_at IS NULL OR stats_fetched_at < stats_requested_at)"
+        ),
+    ),
 )
 
 markets = Table(

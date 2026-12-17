@@ -12,7 +12,9 @@ from datetime import datetime, timedelta
 from sqlalchemy import Connection, bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB, insert
 
+from polscan.enrich import EnrichResult, lock_wallets
 from polscan.polymarket.data_api import DataApi
+from polscan.polymarket.types import Deposit, UserStats
 from polscan.schema import wallet_deposits
 
 # Detectors request statistics for a wallet that has none or older ones than this.
@@ -21,16 +23,23 @@ STATS_MAX_AGE = timedelta(hours=24)
 logger = logging.getLogger(__name__)
 
 # Pending: requested and not answered since. A pending request keeps its time, so that a
-# wallet asked for again and again keeps its place in the queue.
+# wallet asked for again and again keeps its place in the queue. The rows are locked in
+# address order, the order in which `store_batch` upserts wallets.
 _REQUEST = text(
     """
     UPDATE wallets SET stats_requested_at = :now
-    WHERE id IN :ids
-      AND NOT (stats_requested_at IS NOT NULL
-               AND (stats_fetched_at IS NULL OR stats_requested_at > stats_fetched_at))
+    WHERE id IN (
+        SELECT id FROM wallets
+        WHERE id IN :ids
+          AND NOT (stats_requested_at IS NOT NULL
+                   AND (stats_fetched_at IS NULL OR stats_requested_at > stats_fetched_at))
+        ORDER BY address
+        FOR NO KEY UPDATE)
     """
 ).bindparams(bindparam("ids", expanding=True))
 
+# The WHERE clause is the predicate of the partial index `ix_wallets_stats_pending`;
+# without that index every call reads all of `wallets`.
 _DUE = text(
     """
     SELECT id, address FROM wallets
@@ -49,7 +58,9 @@ _STORE = text(
     """
 ).bindparams(bindparam("stats", type_=JSONB))
 
-_MARK = text("UPDATE wallets SET stats_fetched_at = :now WHERE id = :id")
+_MARK = text("UPDATE wallets SET stats_fetched_at = :now WHERE id IN :ids").bindparams(
+    bindparam("ids", expanding=True)
+)
 
 
 def request_wallet_stats(conn: Connection, wallet_ids: Sequence[int], now: datetime) -> None:
@@ -58,29 +69,46 @@ def request_wallet_stats(conn: Connection, wallet_ids: Sequence[int], now: datet
         conn.execute(_REQUEST, {"now": now, "ids": list(wallet_ids)})
 
 
-def enrich_wallets(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 200) -> int:
-    """Fetch statistics and deposits of due wallets; returns the number processed.
+def enrich_wallets(
+    conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 200
+) -> EnrichResult:
+    """Fetch statistics and deposits of due wallets.
 
-    Every wallet processed gets `stats_fetched_at = now`: a wallet the API does not know,
-    and one whose requests failed (logged; its partial writes are rolled back), so that
-    one bad wallet cannot block the queue.
+    `done` is the number of wallets stored or found unknown to the API, `failed` the
+    number whose requests or writes failed (logged; nothing of such a wallet is written).
+    Every wallet of both kinds gets `stats_fetched_at = now`, so that one bad wallet
+    cannot block the queue.
     """
     due = conn.execute(_DUE, {"limit": limit}).all()
+    if not due:
+        return EnrichResult(0, 0)
+    failed = 0
+    # Every request comes before the first write (see the package docstring).
+    fetched: list[tuple[int, str, UserStats, list[Deposit]]] = []
     for wallet_id, address in due:
         try:
-            with conn.begin_nested():
-                _enrich_wallet(conn, data_api, wallet_id, address)
+            stats = data_api.get_user_stats(address)
+            if stats is not None:
+                fetched.append((wallet_id, address, stats, data_api.get_deposits(address)))
         except Exception as exc:
             logger.exception("statistics of wallet %s failed: %s", address, exc)
-        conn.execute(_MARK, {"now": now, "id": wallet_id})
-    return len(due)
+            failed += 1
+
+    lock_wallets(conn, [wallet_id for wallet_id, _ in due])
+    for wallet_id, address, stats, deposits in fetched:
+        try:
+            with conn.begin_nested():
+                _store_wallet(conn, wallet_id, stats, deposits)
+        except Exception as exc:
+            logger.exception("storing statistics of wallet %s failed: %s", address, exc)
+            failed += 1
+    conn.execute(_MARK, {"now": now, "ids": [wallet_id for wallet_id, _ in due]})
+    return EnrichResult(len(due) - failed, failed)
 
 
-def _enrich_wallet(conn: Connection, data_api: DataApi, wallet_id: int, address: str) -> None:
-    stats = data_api.get_user_stats(address)
-    if stats is None:
-        return
-    deposits = data_api.get_deposits(address)
+def _store_wallet(
+    conn: Connection, wallet_id: int, stats: UserStats, deposits: list[Deposit]
+) -> None:
     conn.execute(
         _STORE,
         {

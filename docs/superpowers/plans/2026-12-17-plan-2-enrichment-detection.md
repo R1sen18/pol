@@ -146,10 +146,12 @@ git add -A && git commit -m "Add readers for tokens, resolutions, user stats, de
 
 **Interfaces:**
 - Consumes: `markets.last_trade_ts`, which `store_batch` of plan 1 keeps as the greatest trade timestamp of the market.
-- Produces: `enrich_markets(conn: Connection, gamma: GammaApi, now: datetime, *, limit: int = 500) -> int`. Due: `meta_fetched_at IS NULL`; or `meta_fetched_at <= now - 24 hours` and the market is unknown to Gamma so far (`gamma_market_id IS NULL`) or still unresolved (`resolved_at IS NULL`) with `last_trade_ts >= now - 30 days`. The daily refresh keeps `end_date`, `closed_time`, volume and tags current until resolution. Stores every `GammaMarket` field, replaces the market's rows in `market_tags` (upserting `tags`), sets `meta_fetched_at = now` on every market it asked about, found or not. Returns the number of markets found.
-- Produces: `enrich_resolutions(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 1000) -> int`. Due tokens: `resolved = false`, the market's `condition_id` matches `^0x[0-9a-f]{64}$` (combo markets with 64-character ids are unknown to `/v2/tokens` and `/v2/resolutions` and are never polled), market `last_trade_ts >= now - 30 days`, and `resolution_checked_at IS NULL OR resolution_checked_at <= now - interval`, where interval is 10 minutes when `end_date IS NULL OR end_date <= now + 1 day`, else 6 hours; oldest check first. Calls `get_tokens`, then `get_resolutions` for the markets that became resolved. A token becomes resolved only when its `TokenInfo` has `resolved` true and a `final_price` that is not `None`; in every other case (row missing, `resolved` false, or `resolved` true without a price) the token row is left as it is, `resolved` stays false and the token is polled again after the interval. `/v2/resolutions` can report a condition as resolved minutes before `/v2/tokens` does, so only the token row decides. Sets `tokens.resolved`, `final_price`, `resolved_recorded_at = now` (only on the change to resolved), `markets.resolution_checked_at = now` (on every market asked about, changed or not), and for the markets that became resolved `markets.resolution_status` and `markets.resolved_at`. `markets.resolved_at` is `ResolutionInfo.resolved_at` when the reader returned one (it already falls back to the row's last update for `v1_ctf` markets, see Task 1); only when the row is missing or carries no time, and only while `markets.resolved_at IS NULL`, it is `closed_time`, else `now`. A stored `resolved_at` is never replaced by one of these two fallbacks (the tokens of one market can become resolved in different runs). Returns the number of tokens newly resolved.
-- Both functions (added while implementing, on the coordinator's robustness rule): work in batches of one request each (90 markets; whole markets up to 50 tokens) in the stable order of the due query, each batch inside a savepoint. A batch that raises is rolled back to its savepoint and logged, its markets still get `meta_fetched_at` / `resolution_checked_at = now` (so it is not selected again at once), the other batches run, and the first error is raised at the end so that `job_run` records the failure. The caller (Task 8) must therefore commit the step's transaction even when the step raises, or the marks are lost. `enrich_resolutions` does not split a market's tokens at the `limit` (unless one market alone exceeds it). Empty Gamma `title`, `slug`, `event_slug` and a `null` `resolution_status` do not overwrite stored values; a market that becomes resolved without a `/v2/resolutions` row gets `resolution_status` `resolved` unless it already has one.
-- Produces (tests): `FakeGamma(markets: list[GammaMarket], tags: dict[int, list[Tag]])` and `FakeDataApi(tokens=..., resolutions=..., stats=..., deposits=...)` implementing the methods of Task 1 from in-memory data and recording their arguments in `market_calls`, `tag_calls`, `token_calls`, `resolution_calls`, `stats_calls`, `deposit_calls` (one list entry per call). Builders with defaults for every other field: `gm(condition_id, **overrides) -> GammaMarket`, `ti(token_id, condition_id, **overrides) -> TokenInfo`. Constants and query helpers (`NOW`, `HOUR`, `C1`, `W1`, `one`, `all_rows`, ...) come from `tests/helpers.py` of plan 1; `NOW` is a `datetime` there.
+- Produces in `src/polscan/enrich/__init__.py` (added by the review of Tasks 2 and 3): `class EnrichResult(NamedTuple)` with `done: int` and `failed: int`, the return type of the three enrich functions (`done` is what the function counts, `failed` the number of batches or wallets that failed; it compares equal to the pair `(done, failed)`); `lock_markets(conn: Connection, market_ids: Sequence[int]) -> None` and `lock_wallets(conn: Connection, wallet_ids: Sequence[int]) -> None`, which lock the rows `FOR NO KEY UPDATE` in the order in which `store_batch` upserts them (`condition_id`, `address`).
+- Produces: `enrich_markets(conn: Connection, gamma: GammaApi, now: datetime, *, limit: int = 500) -> EnrichResult`. Due: `meta_fetched_at IS NULL`; or `meta_fetched_at <= now - 24 hours` and `last_trade_ts >= now - 30 days` and the market is unknown to Gamma so far (`gamma_market_id IS NULL`) or still unresolved (`resolved_at IS NULL`). The 30 days apply to both kinds (review, 2026-12-17: 740 of 5717 markets traded within 2.5 hours were combo markets, which Gamma never lists; without the bound each of them would be asked for again every day forever). The daily refresh keeps `end_date`, `closed_time`, volume and tags current until resolution. Stores every `GammaMarket` field, replaces the market's rows in `market_tags` (upserting `tags`), sets `meta_fetched_at = now` on every market it asked about, found or not. `done` is the number of markets found and stored.
+- Produces: `enrich_resolutions(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 1000) -> EnrichResult`. Due tokens: `resolved = false`, the market's `condition_id` has 66 characters (`length(condition_id) = 66`; combo markets with 64-character ids are unknown to `/v2/tokens` and `/v2/resolutions` and are never polled; the length test replaces the pattern `^0x[0-9a-f]{64}$`, which cost 0.6 seconds per 100,000 market rows in every call, and the reader `get_resolutions` still applies the pattern), market `last_trade_ts >= now - 30 days`, and `resolution_checked_at IS NULL OR resolution_checked_at <= now - interval`, where interval is 10 minutes when `end_date IS NULL OR end_date <= now + 1 day`, else 6 hours; oldest check first. Calls `get_tokens`, then `get_resolutions` for the markets of the tokens it reports as resolved with a price. A token becomes resolved only when its `TokenInfo` has `resolved` true and a `final_price` that is not `None`; in every other case (row missing, `resolved` false, or `resolved` true without a price) the token row is left as it is, `resolved` stays false and the token is polled again after the interval. `/v2/resolutions` can report a condition as resolved minutes before `/v2/tokens` does, so only the token row decides. Sets `tokens.resolved`, `final_price`, `resolved_recorded_at = now` (only on the change to resolved), `markets.resolution_checked_at = now` (on every market asked about, changed or not), and for the markets that became resolved `markets.resolution_status` and `markets.resolved_at`. `markets.resolved_at` is `ResolutionInfo.resolved_at` when the reader returned one (it already falls back to the row's last update for `v1_ctf` markets, see Task 1); only when the row is missing or carries no time, and only while `markets.resolved_at IS NULL`, it is `closed_time`, else `now`. A stored `resolved_at` is never replaced by one of these two fallbacks (the tokens of one market can become resolved in different runs). `done` is the number of tokens newly resolved.
+- Both functions (added while implementing, on the coordinator's robustness rule; changed by the review): work in batches of one request each (90 markets; whole markets up to 50 tokens) in the stable order of the due query. A batch whose requests or writes raise is logged and counted in `failed`, writes nothing (each batch is written inside a savepoint), and its markets still get `meta_fetched_at` / `resolution_checked_at = now` (so it is not selected again at once); the other batches run. The functions do not raise for a failed batch: the caller (Task 8) commits and then records the job as failed when `failed > 0`. `enrich_resolutions` does not split a market's tokens at the `limit` (unless one market alone exceeds it). Empty Gamma `title`, `slug`, `event_slug` and a `null` `resolution_status` do not overwrite stored values; a market that becomes resolved without a `/v2/resolutions` row gets `resolution_status` `resolved` unless it already has one.
+- Both functions, and `enrich_wallets` of Task 3 (review): no row lock may be held while a request is in flight, because the ingest loop upserts the same `markets`, `tokens` and `wallets` rows and a lock lasts until the caller commits. Each function therefore reads what is due, sends all requests of all batches, and only then writes: first `lock_markets` (or `lock_wallets`) for every row it will touch, then the batches, then the marks. Markets are locked before tokens, as in `store_batch`. Tests `test_no_row_lock_is_held_while_a_request_is_in_flight` in all three test files.
+- Produces (tests): `FakeGamma(markets: list[GammaMarket], tags: dict[int, list[Tag]])` and `FakeDataApi(tokens=..., resolutions=..., stats=..., deposits=...)` implementing the methods of Task 1 from in-memory data and recording their arguments in `market_calls`, `tag_calls`, `token_calls`, `resolution_calls`, `stats_calls`, `deposit_calls` (one list entry per call). Both fakes have an attribute `on_request` (default `None`), a callable they call at the start of every method; `LockProbe(engine)` is such a callable: each call tries `SELECT 1 FROM <table> FOR UPDATE NOWAIT` on `wallets`, `markets` and `tokens` from a second connection and collects the tables where that failed in `blocked` (`calls` counts the calls). Builders with defaults for every other field: `gm(condition_id, **overrides) -> GammaMarket`, `ti(token_id, condition_id, **overrides) -> TokenInfo`. Constants and query helpers (`NOW`, `HOUR`, `C1`, `W1`, `one`, `all_rows`, ...) come from `tests/helpers.py` of plan 1; `NOW` is a `datetime` there.
 
 - [x] **Step 1: Write the failing tests**
 
@@ -158,16 +160,16 @@ git add -A && git commit -m "Add readers for tokens, resolutions, user stats, de
 def test_fills_metadata_and_tags(conn):
     m = add_market(conn, condition_id=C1)
     gamma = FakeGamma([gm(C1, event_id=7, end_date=NOW + DAY)], {7: [Tag(1, "Sports", "sports")]})
-    assert enrich_markets(conn, gamma, NOW) == 1
+    assert enrich_markets(conn, gamma, NOW) == (1, 0)
     row = one(conn, "SELECT event_id, end_date, meta_fetched_at FROM markets WHERE id = :m", m=m)
     assert row == (7, NOW + DAY, NOW)
     assert all_rows(conn, "SELECT t.slug FROM market_tags mt JOIN tags t ON t.id = mt.tag_id") == [("sports",)]
 
 def test_market_unknown_to_gamma_is_marked_and_not_retried_for_a_day(conn):
-    add_market(conn, condition_id=C1, title="From feed")
+    add_market(conn, condition_id=C1, title="From feed", last_trade_ts=NOW)
     gamma = FakeGamma([], {})
-    assert enrich_markets(conn, gamma, NOW) == 0
-    assert enrich_markets(conn, gamma, NOW + HOUR) == 0 and len(gamma.market_calls) == 1
+    assert enrich_markets(conn, gamma, NOW) == (0, 0)
+    assert enrich_markets(conn, gamma, NOW + HOUR) == (0, 0) and len(gamma.market_calls) == 1
     enrich_markets(conn, gamma, NOW + 25 * HOUR)
     assert len(gamma.market_calls) == 2
     assert one(conn, "SELECT title FROM markets") == ("From feed",)
@@ -179,16 +181,26 @@ def test_unresolved_market_metadata_is_refreshed_daily(conn):
     enrich_markets(conn, gamma, NOW)
     assert gamma.market_calls == [[C1]]
 
+# added by the review of this task
+def test_unknown_market_not_traded_for_30_days_is_not_asked_again(conn): ...
+def test_failing_batch_is_counted_and_marked_and_the_other_batches_are_stored(conn, caplog): ...   # 91 markets, the first request fails: result (1, 1), all 91 marked
+def test_batch_whose_write_fails_is_rolled_back_counted_and_marked(conn, caplog): ...
+def test_no_row_lock_is_held_while_a_request_is_in_flight(engine, clean_db):
+    # 91 committed markets (two batches), gamma.on_request = probe = LockProbe(engine)
+    with engine.begin() as conn:
+        result = enrich_markets(conn, gamma, NOW)
+    assert probe.calls == 4 and probe.blocked == [] and result == (91, 0)
+
 # tests/enrich/test_resolutions.py
 def test_marks_token_resolved_once(conn):
     m = add_market(conn, condition_id=C1, end_date=NOW - HOUR, last_trade_ts=NOW - HOUR)
     t = add_token(conn, m, token_id=11)
     api = FakeDataApi(tokens=[ti("11", C1, resolved=True, final_price=Decimal("1"))],
                       resolutions=[ResolutionInfo(C1, "resolved", NOW - 60 * SEC)])
-    assert enrich_resolutions(conn, api, NOW) == 1
+    assert enrich_resolutions(conn, api, NOW) == (1, 0)
     assert one(conn, "SELECT resolved, final_price, resolved_recorded_at FROM tokens WHERE id = :t", t=t) == (True, Decimal("1"), NOW)
     assert one(conn, "SELECT resolved_at FROM markets") == (NOW - 60 * SEC,)
-    assert enrich_resolutions(conn, api, NOW + HOUR) == 0
+    assert enrich_resolutions(conn, api, NOW + HOUR) == (0, 0)
 
 def test_recheck_intervals(conn):
     near = add_market(conn, condition_id=C1, end_date=NOW + HOUR, last_trade_ts=NOW, resolution_checked_at=NOW - 11 * MIN)
@@ -206,6 +218,12 @@ def test_token_reported_resolved_without_final_price_stays_unresolved_and_due(co
     # token is asked again and, now with final_price 1, becomes resolved
 def test_fallback_time_does_not_replace_a_stored_resolved_at(conn): ...
     # second token of a market whose resolved_at is stored resolves later, resolutions=[]: resolved_at unchanged
+
+# added by the review of this task
+def test_failing_batch_is_counted_and_marked_and_the_other_batches_are_stored(conn, caplog): ...   # result (1, 1)
+def test_failing_resolutions_request_leaves_the_batch_unresolved(conn, caplog): ...   # result (0, 1); resolved at the next check
+def test_resolved_recorded_at_is_set_once(conn): ...   # a token resolved by someone else after the due query keeps its row
+def test_no_row_lock_is_held_while_a_request_is_in_flight(engine, clean_db): ...
 ```
 
 - [x] **Step 2: Run to verify failure**
@@ -232,13 +250,15 @@ git add -A && git commit -m "Add market metadata and resolution enrichment"
 
 **Files:**
 - Create: `src/polscan/enrich/wallets.py`
+- Create (review): `migrations/versions/0002_wallet_stats_queue_index.py`; modify `src/polscan/schema.py` to match
 - Test: `tests/enrich/test_wallets.py`
 
 **Interfaces:**
 - Consumes: `FakeDataApi`, `UserStats`, `Deposit`.
 - Produces: `STATS_MAX_AGE = timedelta(hours=24)`.
-- Produces: `request_wallet_stats(conn: Connection, wallet_ids: Sequence[int], now: datetime) -> None` (sets `stats_requested_at = now` only for wallets without a pending request; pending means `stats_requested_at IS NOT NULL` and (`stats_fetched_at IS NULL` or `stats_requested_at > stats_fetched_at`), so that a wallet asked for repeatedly keeps its place in the queue; contract shared with the insider detector of Task 5, test `test_pending_request_keeps_its_queue_position`).
-- Produces: `enrich_wallets(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 200) -> int`. Due: `stats_requested_at IS NOT NULL AND (stats_fetched_at IS NULL OR stats_fetched_at < stats_requested_at)`, oldest request first (ties by id). Each wallet runs inside a savepoint, so a failure rolls back that wallet's partial writes. For each: `get_user_stats` then `get_deposits`; stores `join_date`, `distinct_markets`, `realized_pnl`, `volume_usdc`, `stats` (the raw object), upserts `wallet_deposits` (`ts` and `usdc` are replaced on conflict; `get_deposits` returns one `Deposit` per transaction, so one statement never touches a key twice), sets `stats_fetched_at = now`. The numbers inside `UserStats.raw` are `Decimal` (the client parses JSON with `parse_float=Decimal`), which the JSONB serializer rejects with a `TypeError`: write `json.loads(json.dumps(stats.raw, default=str))`, which stores those numbers as strings. An unknown wallet (`None`) gets only `stats_fetched_at = now`. Any exception for one wallet is logged, that wallet's `stats_fetched_at` is set to `now` as well (so one bad wallet cannot block the queue), and the loop continues with the next. Returns the number of wallets processed. The function makes two or more HTTP calls per wallet, so callers keep `limit` small (see Task 8).
+- Produces: `request_wallet_stats(conn: Connection, wallet_ids: Sequence[int], now: datetime) -> None` (sets `stats_requested_at = now` only for wallets without a pending request; pending means `stats_requested_at IS NOT NULL` and (`stats_fetched_at IS NULL` or `stats_requested_at > stats_fetched_at`), so that a wallet asked for repeatedly keeps its place in the queue; contract shared with the insider detector of Task 5, test `test_pending_request_keeps_its_queue_position`). The statement locks the rows in `address` order (`... WHERE id IN (SELECT id ... ORDER BY address FOR NO KEY UPDATE)`), the order of `store_batch`, so that a detector run and the ingest loop cannot deadlock on `wallets`.
+- Produces (review): partial index `ix_wallets_stats_pending` on `wallets (stats_requested_at, id)` with the predicate `stats_requested_at IS NOT NULL AND (stats_fetched_at IS NULL OR stats_fetched_at < stats_requested_at)`, in migration `0002` and `schema.py`. It holds only the pending wallets in queue order. Without it every call of `enrich_wallets` (up to 10 per cycle, Task 8) scans all of `wallets`: 77 ms with three processes on 1,000,000 synthetic rows in memory, against 0.1 ms with the index. The due query must keep exactly this predicate (test `test_due_query_reads_the_pending_index`).
+- Produces: `enrich_wallets(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 200) -> EnrichResult`. Due: `stats_requested_at IS NOT NULL AND (stats_fetched_at IS NULL OR stats_fetched_at < stats_requested_at)`, oldest request first (ties by id). All requests of the call come before its first write (see Task 2); then `lock_wallets`, then each wallet is written inside a savepoint, so a failure rolls back that wallet's partial writes. For each: `get_user_stats` then `get_deposits`; stores `join_date`, `distinct_markets`, `realized_pnl`, `volume_usdc`, `stats` (the raw object), upserts `wallet_deposits` (`ts` and `usdc` are replaced on conflict; `get_deposits` returns one `Deposit` per transaction, so one statement never touches a key twice), sets `stats_fetched_at = now`. The numbers inside `UserStats.raw` are `Decimal` (the client parses JSON with `parse_float=Decimal`), which the JSONB serializer rejects with a `TypeError`: write `json.loads(json.dumps(stats.raw, default=str))`, which stores those numbers as strings. An unknown wallet (`None`) gets only `stats_fetched_at = now`. Any exception for one wallet, in its requests or its writes, is logged and counted in `failed`, that wallet's `stats_fetched_at` is set to `now` as well (so one bad wallet cannot block the queue), and the loop continues with the next. `done` is the number of wallets stored or found unknown; `done + failed` is the number of wallets that were due. The function makes two or more HTTP calls per wallet and writes only after the last one, so callers keep `limit` small (see Task 8).
 
 - [x] **Step 1: Write the failing tests**
 
@@ -248,19 +268,24 @@ def test_stores_stats_and_deposits(conn):
     request_wallet_stats(conn, [w], NOW)
     api = FakeDataApi(stats={W1: UserStats(NOW - 3 * DAY, 2, Decimal("10"), Decimal("900"), {"x": 1, "pnl": Decimal("-70.968521")})},
                       deposits={W1: [Deposit(TX1, NOW - 4 * HOUR, Decimal("5000"))]})
-    assert enrich_wallets(conn, api, NOW + MIN) == 1
+    assert enrich_wallets(conn, api, NOW + MIN) == (1, 0)
     assert one(conn, "SELECT join_date, distinct_markets, stats_fetched_at FROM wallets") == (NOW - 3 * DAY, 2, NOW + MIN)
     assert one(conn, "SELECT usdc FROM wallet_deposits") == (Decimal("5000"),)
     assert one(conn, "SELECT stats->>'x', stats->>'pnl' FROM wallets") == ("1", "-70.968521")   # Decimal inside raw
-    assert enrich_wallets(conn, api, NOW + 2 * MIN) == 0          # nothing due
+    assert enrich_wallets(conn, api, NOW + 2 * MIN) == (0, 0)     # nothing due
 
 def test_unknown_wallet_is_marked_fetched(conn):
     w = add_wallet(conn, address=W1); request_wallet_stats(conn, [w], NOW)
-    assert enrich_wallets(conn, FakeDataApi(stats={}), NOW + MIN) == 1
+    assert enrich_wallets(conn, FakeDataApi(stats={}), NOW + MIN) == (1, 0)
     assert one(conn, "SELECT join_date, stats_fetched_at FROM wallets") == (None, NOW + MIN)
 
-def test_api_error_for_one_wallet_does_not_stop_the_others(conn): ...
+def test_api_error_for_one_wallet_does_not_stop_the_others(conn): ...   # result (1, 1), both marked
 def test_wallet_never_requested_is_not_fetched(conn): ...
+
+# added by the review of this task
+def test_wallet_whose_write_fails_is_rolled_back_counted_and_marked(conn, caplog): ...
+def test_no_row_lock_is_held_while_a_request_is_in_flight(engine, clean_db): ...
+def test_due_query_reads_the_pending_index(conn): ...   # EXPLAIN of the due query with enable_seqscan off names ix_wallets_stats_pending
 ```
 
 - [x] **Step 2: Run to verify failure** (`uv run pytest tests/enrich/test_wallets.py -v`, expected FAIL)
@@ -560,9 +585,10 @@ git add -A && git commit -m "Add wash and self trading detector"
 - Test: `tests/enrich/test_runner.py`, `tests/detect/test_runner.py`
 
 **Interfaces:**
-- Produces: `run_enrich_once(engine: Engine, gamma: GammaApi, data_api: DataApi, clock: Callable[[], datetime]) -> dict[str, int]`: runs `enrich_markets`, `enrich_resolutions`, `enrich_wallets`, each in its own `job_run` (`enrich_markets`, `enrich_resolutions`, `enrich_wallets`); a failing step does not stop the following ones. `enrich_wallets` is called in chunks: up to 10 calls with `limit=20`, each in its own transaction with a fresh `clock()` value, stopping at the first call that returns 0. Short transactions keep `stats_fetched_at` close to the commit time (the insider detector looks back only 60 seconds past its previous run) and keep row locks on `wallets` brief, since the ingest loop upserts the same rows.
+- Consumes: `EnrichResult(done, failed)` of Tasks 2 and 3. The enrich functions do not raise for a failed batch or wallet: they log it, count it in `failed`, and still write the "tried" marks (`meta_fetched_at`, `resolution_checked_at`, `stats_fetched_at`) that keep the failed rows from being selected again at once.
+- Produces: `run_enrich_once(engine: Engine, gamma: GammaApi, data_api: DataApi, clock: Callable[[], datetime]) -> dict[str, int]`: runs `enrich_markets`, `enrich_resolutions`, `enrich_wallets`, each in its own `job_run` (`enrich_markets`, `enrich_resolutions`, `enrich_wallets`); a failing step does not stop the following ones. Each call of an enrich function has its own transaction (`with engine.begin() as conn:`) and its own `clock()` value, and that transaction is committed whatever `failed` says. Inside the `job_run` block, after the commit, the step puts its counts into the job's stats (`found`, `resolved`, `wallets`, each with `failed`) and then, when `failed > 0`, raises `RuntimeError(f"{failed} batches failed")` (`wallets failed` for the wallet step), which `job_run` records as `ok` false together with the stats; `run_enrich_once` catches `Exception` around each step and goes on with the next. An exception from the function itself (the database is down) rolls its transaction back and is recorded the same way. The result holds `found`, `resolved`, `wallets` and `failed` (the sum over the three steps). `enrich_wallets` is called in chunks: up to 10 calls with `limit=20`, each in its own transaction with a fresh `clock()` value, stopping at the first call with nothing due (`done + failed == 0`); `wallets` and `failed` of the job are the sums over the chunks. The enrich functions hold no row lock while they wait for the API (Task 2), so the chunks are not needed for the locks; they keep `stats_fetched_at` close to the commit time. A call stamps `stats_fetched_at` and `tokens.resolved_recorded_at` with the `now` it was given and its caller commits after the last request, about 20 seconds later for 20 wallets (two requests each, 0.5 seconds apart) and 10 seconds or more for 1000 tokens, and longer when requests are retried; the insider detector must look back further than that (next item).
 - Produces: `run_detect_once(engine: Engine, cfg: DetectSettings, now: datetime, *, full: bool = False) -> dict[str, DetectorResult]`; every `job_run` gets `now=now`:
-  - `detect_insider` every call, with `since = last_ok_start(conn, "detect_insider") - 60 seconds` (or `None`).
+  - `detect_insider` every call, with `since = last_ok_start(conn, "detect_insider") - 10 minutes` (or `None`). Raised from 60 seconds by the review of Tasks 2 and 3: a row stamped more than the look-back before its commit is never evaluated, one retried request (back-off 1, 2, 4, ... seconds) can make an enrich call last longer than 60 seconds, and the detector is idempotent, so the wider overlap only costs repeated evaluations.
   - `detect_skill` when no successful run started within `skill_interval_seconds`.
   - `detect_wash` when `now` is at or after today's 00:10 UTC and no successful run started since then; it processes yesterday and the day before.
   - With `full=True` (CLI `polscan detect run --once --full`, to be run after a backfill): insider with `since=None`, skill regardless of its interval, wash for every completed UTC day that has rows in `pair_daily`.
@@ -573,10 +599,13 @@ git add -A && git commit -m "Add wash and self trading detector"
 
 ```python
 def test_enrich_once_runs_three_jobs_and_survives_one_failure(engine, clean_db):
-    # FakeGamma raises ApiError; FakeDataApi works
+    # one market is due; FakeGamma raises ApiError; FakeDataApi works
     run_enrich_once(engine, failing_gamma, data_api, clock=lambda: NOW)
     assert fetch_all(engine, "SELECT job, ok FROM job_runs ORDER BY id") == \
         [("enrich_markets", False), ("enrich_resolutions", True), ("enrich_wallets", True)]
+    # the failed step was committed: its market is marked and is not asked for again in the next cycle
+    assert fetch_all(engine, "SELECT meta_fetched_at FROM markets") == [(NOW,)]
+    assert fetch_all(engine, "SELECT stats->>'failed' FROM job_runs WHERE job = 'enrich_markets'") == [("1",)]
 
 def test_detect_schedule(engine, clean_db):
     run_detect_once(engine, CFG, NOON)
