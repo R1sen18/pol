@@ -68,6 +68,20 @@ Observed on the live feed:
 - `condition_id` is normally 66 characters (`0x` + 64 hex). A 64-character
   value (`0x` + 62 hex) was seen once; `/v2/resolutions` rejects that form with
   a `400` for the whole batch, `/v2/tokens` accepts both.
+- 2026-12-17 (live contract tests, 3 pages of 1000 rows with
+  `taker_only=false`): 64-character condition ids are not rare. 23 of 3000
+  rows (0.77%, 8 distinct ids) had them, all on combo markets (titles joined
+  with " AND "). The contract test's 99% threshold for 66-character ids held
+  with little margin (99.23%).
+- 2026-12-17: most condition ids in the feed (2729 of 3000 rows) end in a long
+  run of zeros, e.g. `0x01c3d5...c3` followed by 30 zero hex digits. These are
+  polymarket-v2 markets (`/v2/tokens` reports `module: "binary"` and a
+  `structural_condition_id` equal to `condition_id`); Gamma lists them under
+  the same `conditionId`. Their token ids encode the condition id with the
+  outcome index in the last byte. They are valid ids; do not treat them as
+  malformed. `v1_ctf` markets carry ordinary hash ids.
+- In 290 transactions with more than two rows (3000-row sample, 2026-12-17)
+  every one had exactly one row whose size equaled the sum of the others.
 - Volume (single sample, Thursday 11:00 UTC): about 21.7 rows per second with
   `taker_only=false` (about 1.9 million rows per day), about 8.7 per second
   with `taker_only=true`. Median row value 4.80 USD. A 1000-row page is about
@@ -80,6 +94,10 @@ Observed on the live feed:
   `final_price` (0 lost, 1 won, fractions for split payouts, `null` while
   unresolved), `closed`, `title`, `market_slug`, `event_id`, `event_slug`,
   `neg_risk`, `module`. Unknown ids are simply absent.
+  Observed 2026-12-17: a resolved `binary` (polymarket-v2) token returned
+  `"final_price": "0.0"`, a JSON string, although the vendored spec declares a
+  number. Parse both forms. Rows also carry `structural_condition_id`,
+  `opposite_token_id` and `clob_index` (not used).
 - `GET /v2/resolutions?condition=` (up to 20): `status`, `resolved_at`
   (RFC 3339), `payouts`, `reporter`, `was_disputed`.
 - `GET /v2/user-stats?user=`: `join_date` (epoch seconds or `null`), `trades`

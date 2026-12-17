@@ -215,11 +215,11 @@ git add -A && git commit -m "Add database schema, migration, partition helpers a
 
 Retry rules (spec 7.1): `429` or `503` waits `Retry-After` seconds (5 when absent) and retries; other `5xx` and `httpx.TransportError` retry after 1, 2, 4, 8, 16, 32 seconds; at most `max_retries` retries, then `ApiError`. Other `4xx` raise at once with `code` and `message` from the JSON error body. Before each request wait until `min_interval` has passed since the previous one.
 
-- [ ] **Step 1: Record fixtures**
+- [x] **Step 1: Record fixtures**
 
 `scripts/record_fixtures.py` fetches two consecutive pages of `/v2/trades?taker_only=false&limit=50` and writes them unchanged to the two fixture files. Run it once: `uv run python scripts/record_fixtures.py`. If the network refuses `data-api.polymarket.com`, stop and report; do not hand-write fixtures.
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 ```python
 # tests/polymarket/test_http.py  (transport = httpx.MockTransport, sleep recorded in a list)
@@ -275,21 +275,21 @@ def test_every_transaction_with_more_than_two_rows_has_one_size_sum_taker():
 def test_condition_ids_are_66_chars_in_at_least_99_percent_of_rows(): ...
 ```
 
-- [ ] **Step 3: Run to verify failure**
+- [x] **Step 3: Run to verify failure**
 
 Run: `uv run pytest tests/polymarket -v`
 Expected: FAIL (modules missing).
 
-- [ ] **Step 4: Implement `http.py`, `types.py`, `data_api.py`, `make_trade_row`**
+- [x] **Step 4: Implement `http.py`, `types.py`, `data_api.py`, `make_trade_row`**
 
-- [ ] **Step 5: Verify offline and live**
+- [x] **Step 5: Verify offline and live**
 
 Run: `make check`
 Expected: all pass.
 Run: `uv run pytest -m live tests/live/test_trades_contract.py -v`
 Expected: 3 passed. If a live test fails, stop and report the numbers; the pairing rule in Task 4 depends on it.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add -A && git commit -m "Add Polymarket HTTP client and trade feed reader"
