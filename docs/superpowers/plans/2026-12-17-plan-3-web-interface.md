@@ -120,6 +120,7 @@ git add -A && git commit -m "Add web application skeleton with vendored HTMX and
 - Produces: `@dataclass class SignalRow` with `id`, `detector`, `score`, `severity`, `status`, `outcome`, `created_at`, `updated_at`, `wallet_address`, `wallet_name`, `related_wallet_address`, `market_condition_id`, `market_title`, `reasons: list[str]`.
 - Produces: `list_signals(conn: Connection, f: SignalFilter, cursor: list | None, limit: int = 50) -> Page[SignalRow]`. Sort `score`: `(score DESC, id DESC)`; sort `time`: `(created_at DESC, id DESC)`; the cursor holds the last row's sort values. The module also exports `SIGNAL_COLUMNS`, `SIGNAL_FROM` and `signal_row`, which the wallet and market queries use to return `SignalRow` lists.
 - Produces: `GET /signals` with query parameters named like the filter fields plus `cursor`. Invalid enum or number values give `422` (FastAPI validation).
+- Produces (review): migration `0003` and `schema.py` add the indexes `ix_signals_score_id` on `signals (score DESC, id DESC)`, `ix_signals_created_at_id` on `signals (created_at DESC, id DESC)` (it replaces `ix_signals_created_at`) and `ix_signals_related_wallet_id` on `signals (related_wallet_id)`. The first two serve the two sort orders of the list with keyset paging (about 100 ms without them on 50,000 signals, below 1 ms with them); the third serves "signals of this wallet" on the wallet page.
 
 - [x] **Step 1: Write the failing tests**
 

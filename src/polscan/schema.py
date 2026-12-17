@@ -233,7 +233,9 @@ signals = Table(
     Index("ix_signals_detector_score", "detector", text("score DESC")),
     Index("ix_signals_wallet_id", "wallet_id"),
     Index("ix_signals_market_id", "market_id"),
-    Index("ix_signals_created_at", "created_at"),
+    Index("ix_signals_related_wallet_id", "related_wallet_id"),
+    Index("ix_signals_score_id", text("score DESC"), text("id DESC")),
+    Index("ix_signals_created_at_id", text("created_at DESC"), text("id DESC")),
 )
 
 ingest_state = Table(
