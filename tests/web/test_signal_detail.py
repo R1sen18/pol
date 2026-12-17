@@ -66,13 +66,17 @@ def test_unknown_feature_shapes_render(client, conn):
     assert "nested.deep.x" in r.text and "future_detector" in r.text and "not a list" in r.text
 
 
-@pytest.mark.parametrize("path", ["999999", "abc", "-1", "0", "99999999999999999999999", "1.5"])
+# 5000 digits: more than Python converts to an int (`sys.get_int_max_str_digits`).
+@pytest.mark.parametrize(
+    "path", ["999999", "abc", "-1", "0", "99999999999999999999999", "1.5", "9" * 5000]
+)
 def test_unknown_signal_is_404(client, path):
     assert client.get(f"/signals/{path}").status_code == 404
 
 
-def test_review_of_unknown_signal_is_404(client):
-    r = client.post("/signals/999999/review", data={"status": "watching", "note": ""})
+@pytest.mark.parametrize("path", ["999999", "abc", "9" * 5000])
+def test_review_of_unknown_signal_is_404(client, path):
+    r = client.post(f"/signals/{path}/review", data={"status": "watching", "note": ""})
     assert r.status_code == 404
 
 

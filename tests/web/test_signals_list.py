@@ -136,6 +136,13 @@ def test_htmx_request_returns_partial(client):
     assert "<html" not in r.text and "<table" in r.text
 
 
+def test_page_and_partial_are_not_mixed_up_by_a_cache(client):
+    # The filter form pushes the URL of its partial into the history. Without `Vary` the browser
+    # answers a later full load of that URL (Back from a signal) with the cached partial.
+    for headers in ({}, {"HX-Request": "true"}):
+        assert client.get("/signals", headers=headers).headers["vary"] == "HX-Request"
+
+
 def test_hostile_wallet_name_is_escaped(client, conn):
     add_signal(conn, add_wallet(conn, name="<script>alert(1)</script>"), score=90, severity="high")
     body = client.get("/signals").text
@@ -175,3 +182,12 @@ def test_date_filter_is_inclusive(conn):
     assert [r.id for r in rows] == [a]
     rows = list_signals(conn, SignalFilter(date_to=date.fromordinal(d.toordinal() - 1)), None)
     assert rows.rows == []
+
+
+def test_date_filter_at_the_calendar_limits_is_not_a_server_error(client, conn):
+    a = add_signal(conn, add_wallet(conn))
+    for params in ({"date_to": "9999-12-31"}, {"date_from": "0001-01-01", "date_to": "9999-12-31"}):
+        r = client.get("/signals", params=params)
+        assert r.status_code == 200 and ids_in(r.text) == [a], params
+    assert ids_in(client.get("/signals", params={"date_from": "9999-12-31"}).text) == []
+    assert ids_in(client.get("/signals", params={"date_to": "0001-01-01"}).text) == []

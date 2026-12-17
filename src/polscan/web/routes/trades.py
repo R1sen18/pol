@@ -90,6 +90,8 @@ def trade_list(request: Request, conn: Conn, q: Annotated[TradeQuery, Query()]):
         "form_from": _form_time(f.ts_from),
         "form_to": _form_time(f.ts_to),
     }
-    if request.headers.get("hx-request") == "true":
-        return templates.TemplateResponse(request, "partials/trade_results.html", context)
-    return templates.TemplateResponse(request, "trades.html", context)
+    partial = request.headers.get("hx-request") == "true"
+    template = "partials/trade_results.html" if partial else "trades.html"
+    # One URL, two answers: without `Vary` the browser shows the cached partial as a page when
+    # the reader comes back to a URL that HTMX pushed into the history.
+    return templates.TemplateResponse(request, template, context, headers={"Vary": "HX-Request"})

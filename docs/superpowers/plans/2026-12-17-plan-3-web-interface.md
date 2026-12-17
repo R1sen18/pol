@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-17-polymarket-scanner-design.md` (sections 6, 7.4, 8).
 
-**Depends on:** plan 1 merged. Uses from plan 1: `Settings`, `get_engine`, schema tables, fixtures `engine`, `conn`, and the `add_*` helpers in `tests/factories.py`. Does not import from plan 2; all tests seed their own rows, so this plan can run in parallel with plan 2.
+**Depends on:** plan 1 merged. Uses from plan 1: `Settings`, `get_engine`, schema tables, fixtures `engine`, `conn`, and the `add_*` helpers in `tests/factories.py`. All tests seed their own rows, so this plan can run in parallel with plan 2. The only import from plan 2 is `polscan.enrich.wallets.request_wallet_stats` in the wallet page (Task 4, added in the review after both plans were merged).
 
 ## Global Constraints
 
@@ -24,7 +24,7 @@
 - Every list query has a `LIMIT`. Lists page by keyset with 50 rows; no `OFFSET`, no `count(*)` over `trades`.
 - Wording: "signal", "score", "reason". Never "fraud detected", "insider" as a label for a person, or similar. Every page that shows signals contains the sentence: `Signals are statistical indicators for manual review, not evidence of wrongdoing.`
 - Routes: `/`, `/signals`, `/signals/{id}`, `/signals/{id}/review`, `/wallets/{address}`, `/wallets/{address}/request-stats`, `/markets/{condition_id}`, `/trades`, `/search`, `/healthz`, `/static/...`.
-- A request with the header `HX-Request: true` to a list route returns only the list partial (no `<html>` element).
+- A request with the header `HX-Request: true` to a list route returns only the list partial (no `<html>` element). Both answers of such a route carry `Vary: HX-Request`: the list forms push the URL of the partial into the browser history, and without the header a later full load of that URL (Back from a detail page) is answered from the cache with the partial, a page without navigation and styles (observed in Chromium in the review of Tasks 2 to 6).
 
 ## Review Focus
 
@@ -118,7 +118,7 @@ git add -A && git commit -m "Add web application skeleton with vendored HTMX and
 **Interfaces:**
 - Produces: `@dataclass class SignalFilter` with `detector: str | None`, `severity: str | None`, `status: str | None`, `outcome: str | None`, `tag: str | None` (tag slug), `date_from: date | None`, `date_to: date | None` (on `created_at`, inclusive), `min_score: int = 0`, `sort: Literal["score", "time"] = "score"`.
 - Produces: `@dataclass class SignalRow` with `id`, `detector`, `score`, `severity`, `status`, `outcome`, `created_at`, `updated_at`, `wallet_address`, `wallet_name`, `related_wallet_address`, `market_condition_id`, `market_title`, `reasons: list[str]`.
-- Produces: `list_signals(conn: Connection, f: SignalFilter, cursor: list | None, limit: int = 50) -> Page[SignalRow]`. Sort `score`: `(score DESC, id DESC)`; sort `time`: `(created_at DESC, id DESC)`; the cursor holds the last row's sort values.
+- Produces: `list_signals(conn: Connection, f: SignalFilter, cursor: list | None, limit: int = 50) -> Page[SignalRow]`. Sort `score`: `(score DESC, id DESC)`; sort `time`: `(created_at DESC, id DESC)`; the cursor holds the last row's sort values. The module also exports `SIGNAL_COLUMNS`, `SIGNAL_FROM` and `signal_row`, which the wallet and market queries use to return `SignalRow` lists.
 - Produces: `GET /signals` with query parameters named like the filter fields plus `cursor`. Invalid enum or number values give `422` (FastAPI validation).
 
 - [x] **Step 1: Write the failing tests**
@@ -237,9 +237,9 @@ git add -A && git commit -m "Add signal detail page and review form"
 **Interfaces:**
 - Produces: `get_wallet(conn, address: str) -> WalletProfile | None` (all `wallets` columns; lookup by lowercased address; `None` unless the text matches `^0x[0-9a-fA-F]{40}$`).
 - Produces: `wallet_positions(conn, wallet_id, limit: int = 100) -> list[PositionView]` (per token: market title and condition id, outcome, `buy_shares`, `buy_cash`, `sell_shares`, `sell_cash`, `net_shares`, `avg_buy_price`, `final_price`, `first_ts`, `last_ts`; ordered by `buy_cash` descending).
-- Produces: `wallet_daily_cash(conn, wallet_id, days: int = 90, *, now: datetime, max_trades: int = DAILY_CASH_MAX_TRADES) -> list[tuple[date, Decimal, Decimal]]` (UTC day, buy cash, sell cash, from `trades`). Reads at most the newest `max_trades` (100,000) trades of the window through `(wallet_id, ts)`; when the window holds more, the oldest day of that sample is incomplete and left out. Added in Task 4 so that the page stays fast for a market maker with millions of trades.
+- Produces: `wallet_daily_cash(conn, wallet_id, days: int = 90, *, now: datetime, max_trades: int = DAILY_CASH_MAX_TRADES) -> list[tuple[date, Decimal, Decimal]]` (UTC day, buy cash, sell cash, from `trades`). Reads at most the newest `max_trades` (100,000) trades of the window through `(wallet_id, ts)`; when the window holds more, the oldest day of that sample is incomplete and left out (unless it is the only day). Added in Task 4 so that the page stays fast for a market maker with millions of trades.
 - Produces: `wallet_deposits(conn, wallet_id, limit: int = 50)`, `wallet_counterparties(conn, wallet_id, days: int = 30, *, now: datetime, limit: int = 20)` (other wallet address, fills, cash, from `pair_daily`; self trades left out), `wallet_signals(conn, wallet_id, limit: int = 50) -> list[SignalRow]`.
-- Produces: `GET /wallets/{address}`; `POST /wallets/{address}/request-stats` (sets `stats_requested_at = now()`, redirects `303`).
+- Produces: `GET /wallets/{address}`; `POST /wallets/{address}/request-stats` (calls `polscan.enrich.wallets.request_wallet_stats`, redirects `303`). The enrich loop serves the oldest request first, so a wallet that is already waiting keeps its `stats_requested_at`; setting it to the current time again would move the wallet to the end of the queue and, during a running enrich pass, make the next pass fetch it a second time. Changed in the review of Tasks 2 to 6.
 - The page links to `https://polymarket.com/profile/<address>`. This URL pattern was not verified on 2026-12-17 (host not reachable from the planning session); open it once by hand and correct the pattern if it does not resolve.
 
 - [x] **Step 1: Write the failing tests**
@@ -290,7 +290,7 @@ git add -A && git commit -m "Add wallet page"
 
 **Interfaces:**
 - Produces: `get_market(conn, condition_id: str) -> MarketView | None` (all `markets` columns, `tags: list[str]`, `tokens: list[TokenView]` with outcome, `resolved`, `final_price`; `None` unless the text matches `^0[xX][0-9a-fA-F]{62,64}$`; looked up lowercased).
-- Produces: `market_hourly_prices(conn, market_id, days: int = 30, now: datetime) -> dict[str, list[tuple[datetime, Decimal]]]` (per outcome: hour, cash-weighted average price `sum(cash_usd) / sum(size)`, trades in `(now - days, now]`). The page passes `now = markets.last_trade_ts` (the current time when it is not set), so a market that stopped trading still shows its last 30 days.
+- Produces: `market_hourly_prices(conn, market_id, days: int = 30, *, now: datetime, max_trades: int = HOURLY_PRICE_MAX_TRADES) -> dict[str, list[tuple[datetime, Decimal]]]` (per outcome: hour, cash-weighted average price `sum(cash_usd) / sum(size)`, trades in `(now - days, now]`). Reads at most the newest `max_trades` (100,000) trades of each token through `(token_id, ts)`; when a token has more in the window, the oldest hour of its sample is incomplete and left out (unless it is the only hour), and the page says so. Added in the review of Tasks 2 to 6: without the limit the page of a market with millions of trades in 30 days aggregated all of them (measured on PostgreSQL 16: 0.8 s for 600,000 trades; with the limit 0.2 to 0.3 s for 3,000,000). It runs one statement per token: with the token id as a value the planner stops the index scan at the limit, while in a join over the market's tokens it reads and sorts every trade of the window. The page passes `now = markets.last_trade_ts` (the current time when it is not set), so a market that stopped trading still shows its last 30 days.
 - Produces: `market_top_positions(conn, market_id, limit: int = 50) -> list[PositionView]` (largest `buy_cash` first, with wallet address and name; `PositionView` here is its own dataclass in `queries/markets.py`, because Task 4 defines its `PositionView` in parallel and without wallet columns), `market_signals(conn, market_id, limit: int = 50) -> list[SignalRow]`.
 - Produces: `GET /markets/{condition_id}`; link to `https://polymarket.com/event/<event_slug>` when `event_slug` is set (pattern not verified, same note as Task 4).
 

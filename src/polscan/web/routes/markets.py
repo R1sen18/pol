@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from polscan.web.app import templates
 from polscan.web.deps import Conn
 from polscan.web.queries.markets import (
+    HOURLY_PRICE_MAX_TRADES,
     get_market,
     market_hourly_prices,
     market_signals,
@@ -64,6 +65,7 @@ def market_page(request: Request, conn: Conn, condition_id: str):
         "chart_rows": chart_rows,
         "chart_outcomes": list(prices),
         "chart_days": CHART_DAYS,
+        "chart_max_trades": HOURLY_PRICE_MAX_TRADES,
         "chart_end": chart_end,
         "positions": market_top_positions(conn, market.id),
         "signals": market_signals(conn, market.id),

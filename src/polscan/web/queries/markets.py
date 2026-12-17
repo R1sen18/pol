@@ -1,4 +1,8 @@
-"""Market queries: metadata with tokens and tags, hourly prices, largest positions, signals."""
+"""Market queries: metadata with tokens and tags, hourly prices, largest positions, signals.
+
+The hourly prices are the only query on `trades`: per token it reads a bounded time range
+through the `(token_id, ts)` index and at most `HOURLY_PRICE_MAX_TRADES` rows.
+"""
 
 import re
 from dataclasses import dataclass
@@ -17,11 +21,14 @@ from polscan.schema import (
     wallet_token_stats,
     wallets,
 )
-from polscan.web.queries.signals import _COLUMNS, _FROM, SignalRow, _row
+from polscan.web.queries.signals import SIGNAL_COLUMNS, SIGNAL_FROM, SignalRow, signal_row
 
 # `0x` + 64 hex digits; combo markets carry `0x` + 62.
 CONDITION_ID = re.compile(r"0[xX][0-9a-fA-F]{62,64}")
-PRICE_STEP = Decimal("0.000001")
+# Average buy prices have four decimals, as on the wallet page and in the chart.
+PRICE_STEP = Decimal("0.0001")
+# Trades per token that the hourly price series reads at most.
+HOURLY_PRICE_MAX_TRADES = 100_000
 
 
 @dataclass
@@ -126,36 +133,55 @@ def get_market(conn: Connection, condition_id: str) -> MarketView | None:
 
 
 def market_hourly_prices(
-    conn: Connection, market_id: int, days: int = 30, *, now: datetime
+    conn: Connection,
+    market_id: int,
+    days: int = 30,
+    *,
+    now: datetime,
+    max_trades: int = HOURLY_PRICE_MAX_TRADES,
 ) -> dict[str, list[tuple[datetime, Decimal]]]:
     """Per outcome: (UTC hour, `sum(cash_usd) / sum(size)`) for the trades in `(now - days, now]`.
 
     Outcomes come in token order; tokens without trades in the window are left out. A token
     without an outcome is named `Token <n>` as on the market page.
+
+    Reads at most the newest `max_trades` trades of each token through `(token_id, ts)`. When
+    a token has more in the window, the oldest hour of its sample is incomplete and left out,
+    so its series starts later; a sample that lies within one hour keeps that hour.
     """
-    labels = {t.id: t.label for t in _tokens(conn, market_id)}
-    if not labels:
-        return {}
-    hour = func.date_trunc("hour", trades.c.ts, literal("UTC")).label("hour")
-    stmt = (
-        select(
-            trades.c.token_id,
-            hour,
-            (func.sum(trades.c.cash_usd) / func.nullif(func.sum(trades.c.size), 0)).label("price"),
+    out = {}
+    # One statement per token: with the token id as a value the planner knows how many trades
+    # the token has and stops the index scan at the limit. For a join over the market's tokens
+    # it assumes an average token and reads and sorts every trade of the window (measured).
+    for token in _tokens(conn, market_id):
+        recent = (
+            select(trades.c.ts, trades.c.cash_usd, trades.c.size)
+            .where(
+                trades.c.token_id == token.id,
+                trades.c.ts > now - timedelta(days=days),
+                trades.c.ts <= now,
+            )
+            .order_by(trades.c.ts.desc())
+            .limit(max_trades + 1)
+            .subquery()
         )
-        .where(
-            trades.c.token_id.in_(sorted(labels)),
-            trades.c.ts > now - timedelta(days=days),
-            trades.c.ts <= now,
+        hour = func.date_trunc("hour", recent.c.ts, literal("UTC")).label("hour")
+        stmt = (
+            select(
+                hour,
+                func.sum(recent.c.cash_usd) / func.nullif(func.sum(recent.c.size), 0),
+                func.count(),
+            )
+            .group_by(hour)
+            .order_by(hour)
         )
-        .group_by(trades.c.token_id, hour)
-        .order_by(trades.c.token_id, hour)
-    )
-    by_token: dict[int, list[tuple[datetime, Decimal]]] = {}
-    for token_id, ts, price in conn.execute(stmt):
-        if price is not None:
-            by_token.setdefault(token_id, []).append((ts, price))
-    return {labels[t]: by_token[t] for t in labels if t in by_token}
+        rows = list(conn.execute(stmt))
+        if sum(r[2] for r in rows) > max_trades and len(rows) > 1:
+            rows = rows[1:]
+        series = [(r[0], r[1]) for r in rows if r[1] is not None]
+        if series:
+            out[token.label] = series
+    return out
 
 
 def market_top_positions(conn: Connection, market_id: int, limit: int = 50) -> list[PositionView]:
@@ -201,10 +227,10 @@ def market_top_positions(conn: Connection, market_id: int, limit: int = 50) -> l
 def market_signals(conn: Connection, market_id: int, limit: int = 50) -> list[SignalRow]:
     """The signals of this market, highest score first."""
     stmt = (
-        select(*_COLUMNS)
-        .select_from(_FROM)
+        select(*SIGNAL_COLUMNS)
+        .select_from(SIGNAL_FROM)
         .where(signals.c.market_id == market_id)
         .order_by(signals.c.score.desc(), signals.c.id.desc())
         .limit(limit)
     )
-    return [_row(r) for r in conn.execute(stmt)]
+    return [signal_row(r) for r in conn.execute(stmt)]

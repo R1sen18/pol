@@ -68,7 +68,7 @@ def _reasons(value: object) -> list[str]:
 
 
 _related = aliased(wallets)
-_COLUMNS = (
+SIGNAL_COLUMNS = (
     signals.c.id,
     signals.c.detector,
     signals.c.score,
@@ -84,14 +84,14 @@ _COLUMNS = (
     markets.c.title.label("market_title"),
     signals.c.reasons,
 )
-_FROM = (
+SIGNAL_FROM = (
     signals.join(wallets, wallets.c.id == signals.c.wallet_id)
     .outerjoin(_related, _related.c.id == signals.c.related_wallet_id)
     .outerjoin(markets, markets.c.id == signals.c.market_id)
 )
 
 
-def _row(r) -> SignalRow:
+def signal_row(r) -> SignalRow:
     values = dict(r._mapping)
     values["reasons"] = _reasons(values["reasons"])
     return SignalRow(**{k: values[k] for k in SignalRow.__dataclass_fields__})
@@ -148,7 +148,7 @@ def list_signals(
         )
     if f.date_from is not None:
         conditions.append(signals.c.created_at >= _day_start(f.date_from))
-    if f.date_to is not None:
+    if f.date_to is not None and f.date_to < date.max:  # no day follows the last one
         conditions.append(signals.c.created_at < _day_start(f.date_to + timedelta(days=1)))
     if cursor is not None:
         conditions.append(_keyset(f.sort, cursor))
@@ -157,13 +157,13 @@ def list_signals(
     else:
         order = (signals.c.created_at.desc(), signals.c.id.desc())
     stmt = (
-        select(*_COLUMNS)
-        .select_from(_FROM)
+        select(*SIGNAL_COLUMNS)
+        .select_from(SIGNAL_FROM)
         .where(and_(*conditions))
         .order_by(*order)
         .limit(limit + 1)
     )
-    rows = [_row(r) for r in conn.execute(stmt)]
+    rows = [signal_row(r) for r in conn.execute(stmt)]
     next_cursor = None
     if len(rows) > limit:
         rows = rows[:limit]
@@ -209,7 +209,7 @@ def get_signal(conn: Connection, signal_id: int) -> SignalDetail | None:
     """One signal with its features, note and token outcome; `None` if the id does not exist."""
     stmt = (
         select(
-            *_COLUMNS,
+            *SIGNAL_COLUMNS,
             signals.c.features,
             signals.c.note,
             signals.c.window_day,
@@ -219,7 +219,7 @@ def get_signal(conn: Connection, signal_id: int) -> SignalDetail | None:
             signals.c.market_id,
             signals.c.token_id,
         )
-        .select_from(_FROM.outerjoin(tokens, tokens.c.id == signals.c.token_id))
+        .select_from(SIGNAL_FROM.outerjoin(tokens, tokens.c.id == signals.c.token_id))
         .where(signals.c.id == signal_id)
     )
     r = conn.execute(stmt).first()

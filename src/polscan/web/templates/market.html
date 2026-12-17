@@ -55,7 +55,7 @@
 
 <h2>Hourly average trade price</h2>
 {% if chart_rows %}
-<p class="empty">Cash-weighted average per hour, {{ chart_days }} days up to {{ chart_end | ts }}.</p>
+<p class="empty">Cash-weighted average per hour, {{ chart_days }} days up to {{ chart_end | ts }}, from at most the newest {{ "{:,}".format(chart_max_trades) }} trades of each outcome.</p>
 <div class="chart"><canvas data-chart="market-prices"></canvas></div>
 <script type="application/json" id="market-prices">{{ chart | tojson }}</script>
 <details>
@@ -107,7 +107,7 @@
       <td class="num">{{ p.sell_shares | shares }}</td>
       <td class="num">{{ p.sell_cash | usd }}</td>
       <td class="num">{{ p.net_shares | shares }}</td>
-      <td class="num">{{ p.final_price if p.final_price is not none else "n/a" }}</td>
+      <td class="num">{{ p.final_price if p.final_price is not none else "open" }}</td>
       <td>{{ p.first_ts | ts }}</td>
       <td>{{ p.last_ts | ts }}</td>
     </tr>

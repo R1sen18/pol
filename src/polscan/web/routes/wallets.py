@@ -75,5 +75,5 @@ def wallet_page(request: Request, conn: Conn, address: str):
 @router.post("/wallets/{address}/request-stats")
 def wallet_request_stats(conn: Conn, address: str):
     wallet = _found(conn, address)
-    request_stats(conn, wallet.id)
+    request_stats(conn, wallet.id, utc_now())
     return RedirectResponse(f"/wallets/{wallet.address}", status_code=303)

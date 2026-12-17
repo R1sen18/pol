@@ -13,6 +13,7 @@ from decimal import Decimal
 
 from sqlalchemy import Connection, Date, cast, func, or_, select, union_all
 
+from polscan.enrich.wallets import request_wallet_stats
 from polscan.schema import (
     markets,
     pair_daily,
@@ -23,7 +24,7 @@ from polscan.schema import (
     wallets,
 )
 from polscan.schema import wallet_deposits as deposits_table
-from polscan.web.queries.signals import _COLUMNS, _FROM, SignalRow, _row
+from polscan.web.queries.signals import SIGNAL_COLUMNS, SIGNAL_FROM, SignalRow, signal_row
 
 ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 DAILY_CASH_MAX_TRADES = 100_000
@@ -101,11 +102,13 @@ def get_wallet(conn: Connection, address: str) -> WalletProfile | None:
     return None if r is None else WalletProfile(**r._mapping)
 
 
-def request_stats(conn: Connection, wallet_id: int) -> None:
-    """Ask the enrich loop to fetch the wallet's stats and deposits."""
-    conn.execute(
-        wallets.update().where(wallets.c.id == wallet_id).values(stats_requested_at=func.now())
-    )
+def request_stats(conn: Connection, wallet_id: int, now: datetime) -> None:
+    """Ask the enrich loop to fetch the wallet's stats and deposits.
+
+    The loop serves the oldest request first; a wallet that is already waiting keeps its
+    request time and so its place in the queue.
+    """
+    request_wallet_stats(conn, [wallet_id], now)
 
 
 def wallet_positions(conn: Connection, wallet_id: int, limit: int = 100) -> list[PositionView]:
@@ -161,7 +164,8 @@ def wallet_daily_cash(
     """Buy and sell cash per UTC day over the last `days` days up to `now`, oldest day first.
 
     Reads at most the newest `max_trades` trades of the window. When the window holds more, the
-    oldest day of that sample is incomplete and left out, so the series is shorter than `days`.
+    oldest day of that sample is incomplete and left out, so the series is shorter than `days`;
+    a sample that lies within one day keeps that day.
     """
     start = _day_start(now.date() - timedelta(days=days - 1))
     recent = (
@@ -184,7 +188,7 @@ def wallet_daily_cash(
         .order_by(day)
     )
     rows = list(conn.execute(stmt))
-    if sum(r[3] for r in rows) > max_trades:
+    if sum(r[3] for r in rows) > max_trades and len(rows) > 1:
         rows = rows[1:]
     return [(r[0], r[1], r[2]) for r in rows]
 
@@ -248,10 +252,10 @@ def wallet_counterparties(
 def wallet_signals(conn: Connection, wallet_id: int, limit: int = 50) -> list[SignalRow]:
     """Signals of the wallet, also those where it is the related wallet, highest score first."""
     stmt = (
-        select(*_COLUMNS)
-        .select_from(_FROM)
+        select(*SIGNAL_COLUMNS)
+        .select_from(SIGNAL_FROM)
         .where(or_(signals.c.wallet_id == wallet_id, signals.c.related_wallet_id == wallet_id))
         .order_by(signals.c.score.desc(), signals.c.id.desc())
         .limit(limit)
     )
-    return [_row(r) for r in conn.execute(stmt)]
+    return [signal_row(r) for r in conn.execute(stmt)]

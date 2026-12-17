@@ -120,7 +120,8 @@ def list_trades(
     An address or condition id that is not in the database gives an empty page.
     """
     empty = Page(rows=[], next_cursor=None)
-    conditions = []
+    # First, so that a bad cursor is refused also when the wallet or market is unknown.
+    conditions = [] if cursor is None else [_keyset(cursor)]
     if f.wallet:
         wallet_id = _wallet_id(conn, f.wallet)
         if wallet_id is None:
@@ -140,8 +141,6 @@ def list_trades(
         conditions.append(trades.c.ts >= lo)
     if hi is not None:
         conditions.append(trades.c.ts <= hi)
-    if cursor is not None:
-        conditions.append(_keyset(cursor))
 
     n = limit + 1
     if token_ids is None:

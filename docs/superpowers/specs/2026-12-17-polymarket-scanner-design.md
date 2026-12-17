@@ -395,6 +395,17 @@ lists page by keyset, 50 rows.
   of the trade, and for a wallet without statistics (unknown to the API, or a
   failed fetch) the wallet age counts from the first trade the scanner has
   seen, so such a wallet can look younger than it is.
+- The trade explorer can be slow for a wallet or market with millions of
+  trades, because `trades` is indexed by `(wallet_id, ts)` and
+  `(token_id, ts)` only: it walks the wallet's or market's trades from the
+  newest until it has 51 matches, so a filter that matches few of them (a
+  high minimum cash, a wallet together with a market) reads the whole history
+  unless a time range is given (measured: 0.4 s for a wallet with 3 million
+  trades and no match). The trades of an `insider` signal (one wallet in one
+  token) are found the same way. The charts are bounded instead: the wallet's
+  daily cash and the market's hourly prices read at most the newest 100,000
+  trades (per token for the market) and show a shorter period for busier
+  wallets and markets.
 - The API is public but governed by Polymarket's terms of service. This tool
   only reads; the owner is responsible for how the results are used.
 

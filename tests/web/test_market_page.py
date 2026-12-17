@@ -59,6 +59,7 @@ def test_market_page_sections(client, conn):
     assert f'href="/trades?market={C1}"' in body
     spec = chart_spec(body, "market-prices")
     assert [d["label"] for d in spec["datasets"]] == ["Yes"]
+    assert "from at most the newest 100,000 trades of each outcome" in body
     assert spec["datasets"][0]["data"] == ["0.3000"]
 
 
@@ -90,6 +91,29 @@ def test_hourly_prices_window_outcomes_and_order(conn):
     assert list(prices) == ["Yes", "No"]
     assert prices["Yes"] == [(h2, Decimal("0.6")), (h1, Decimal("0.7"))]
     assert prices["No"] == [(h1, Decimal("0.3"))]
+
+
+def test_hourly_prices_read_only_the_newest_trades_of_each_token(conn):
+    # A very busy market: per token only the newest `max_trades` trades are read. The oldest
+    # hour of a cut sample may be incomplete and is left out.
+    m = add_market(conn)
+    yes = add_token(conn, m, outcome="Yes", outcome_index=0)
+    no = add_token(conn, m, outcome="No", outcome_index=1)
+    w = add_wallet(conn)
+    for hours_ago in (3, 2, 1):
+        for _ in range(3):
+            add_trade(conn, w, yes, ts=HOUR_START - hours_ago * HOUR, price=Decimal("0.6"))
+    add_trade(conn, w, no, ts=HOUR_START - 3 * HOUR, price=Decimal("0.4"))
+    h1, h2, h3 = (HOUR_START - n * HOUR for n in (1, 2, 3))
+    prices = market_hourly_prices(conn, m, days=30, now=NOW, max_trades=5)
+    assert prices["Yes"] == [(h1, Decimal("0.6"))]  # six read; the older hour may be partial
+    assert prices["No"] == [(h3, Decimal("0.4"))]  # not cut: complete
+    prices = market_hourly_prices(conn, m, days=30, now=NOW, max_trades=9)
+    assert [h for h, _ in prices["Yes"]] == [h3, h2, h1]
+    # More trades in one hour than the sample holds: that hour is all there is.
+    assert market_hourly_prices(conn, m, days=30, now=NOW, max_trades=2)["Yes"] == [
+        (h1, Decimal("0.6"))
+    ]
 
 
 def test_tokens_without_outcome_get_a_label(conn):
@@ -131,6 +155,17 @@ def test_position_without_buys_has_no_average_price(conn):
     [row] = market_top_positions(conn, m)
     assert row.avg_buy_price is None and row.net_shares == Decimal("-5")
     assert row.wallet_address == W2 and row.wallet_name == "bob"
+
+
+def test_position_reads_the_same_on_the_market_and_the_wallet_page(client, conn):
+    m = add_market(conn, condition_id=C1)
+    t = add_token(conn, m, outcome="Yes")
+    w = add_wallet(conn, address=W1)
+    add_wallet_token_stats(conn, w, t, buy_shares=Decimal("20000"), buy_cash=Decimal("7000.129"))
+    cells = '<td class="num">0.3500</td>', '<td class="num">open</td>'  # average, final price
+    for path in (f"/markets/{C1}", f"/wallets/{W1}"):
+        body = client.get(path).text
+        assert all(cell in body for cell in cells), path
 
 
 def test_market_signals_only_this_market_by_score(conn):
@@ -210,6 +245,18 @@ def test_hostile_title_is_escaped(client, conn):
     body = client.get(f"/markets/{C1}").text
     assert "<script>alert(1)</script>" not in body
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
+
+
+def test_chart_json_cannot_close_its_script_element(client, conn):
+    hostile = "</script><script>alert(1)</script>"
+    m = add_market(conn, condition_id=C1, title=hostile, last_trade_ts=NOW)
+    t = add_token(conn, m, outcome=hostile)
+    add_tag(conn, m, label=hostile, slug="x")
+    add_trade(conn, add_wallet(conn, address=W1, name=hostile), t, ts=NOW - HOUR)
+    body = client.get(f"/markets/{C1}").text
+    assert hostile not in body and "<script>alert(1)" not in body
+    assert body.count("</script>") == body.count("<script")
+    assert chart_spec(body, "market-prices")["datasets"][0]["label"] == hostile
 
 
 def test_unknown_and_malformed_ids_are_404(client):

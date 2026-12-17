@@ -197,6 +197,11 @@ def test_htmx_request_returns_partial(client):
     assert r.status_code == 200 and "<html" not in r.text and "No trades match" in r.text
 
 
+def test_page_and_partial_are_not_mixed_up_by_a_cache(client):
+    for headers in ({}, {"HX-Request": "true"}):
+        assert client.get("/trades", headers=headers).headers["vary"] == "HX-Request"
+
+
 def test_bad_filter_values(client):
     assert client.get("/trades", params={"side": "HOLD"}).status_code == 422
     assert client.get("/trades", params={"min_cash": "abc"}).status_code == 422
@@ -235,3 +240,14 @@ def test_cursor_that_does_not_fit_is_400(client):
     ]:
         r = client.get("/trades", params={"cursor": encode_cursor(values)})
         assert r.status_code == 400, values
+
+
+def test_cursor_is_checked_when_the_wallet_or_market_is_unknown(client, conn):
+    add_market(conn, condition_id="0x" + "cd" * 32)  # known, without tokens
+    bad = encode_cursor([1, 2])
+    for params in (
+        {"wallet": "0x" + "9" * 40},
+        {"market": "0x" + "9" * 64},
+        {"market": "0x" + "cd" * 32},
+    ):
+        assert client.get("/trades", params={**params, "cursor": bad}).status_code == 400, params

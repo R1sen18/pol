@@ -69,9 +69,11 @@ def signal_list(request: Request, conn: Conn, q: Annotated[SignalQuery, Query()]
         "statuses": STATUSES,
         "outcomes": OUTCOMES,
     }
-    if request.headers.get("hx-request") == "true":
-        return templates.TemplateResponse(request, "partials/signal_table.html", context)
-    return templates.TemplateResponse(request, "signals.html", context)
+    partial = request.headers.get("hx-request") == "true"
+    template = "partials/signal_table.html" if partial else "signals.html"
+    # One URL, two answers: without `Vary` the browser shows the cached partial as a page when
+    # the reader comes back to a URL that HTMX pushed into the history.
+    return templates.TemplateResponse(request, template, context, headers={"Vary": "HX-Request"})
 
 
 Status = Literal["new", "watching", "dismissed", "escalated"]
@@ -79,7 +81,8 @@ Status = Literal["new", "watching", "dismissed", "escalated"]
 
 def _signal_id(raw: str) -> int:
     """The id in a signal URL; 404 for anything that cannot be a signal id."""
-    if not raw.isascii() or not raw.isdigit() or not 0 < int(raw) <= BIGINT_MAX:
+    # The length comes first: `int` refuses text of several thousand digits with an error.
+    if len(raw) > 19 or not raw.isascii() or not raw.isdigit() or not 0 < int(raw) <= BIGINT_MAX:
         raise HTTPException(status_code=404)
     return int(raw)
 

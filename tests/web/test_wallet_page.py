@@ -149,6 +149,17 @@ def test_daily_cash_reads_only_the_newest_trades_and_drops_the_partial_day(conn)
     ]
 
 
+def test_daily_cash_keeps_the_only_day_of_a_cut_sample(conn):
+    # More trades in one day than the sample holds: the day is partial, but it is all there is.
+    w = add_wallet(conn)
+    t = add_token(conn, add_market(conn))
+    for _ in range(4):
+        add_trade(conn, w, t, ts=DAY2 + HOUR, side=1, cash_usd=Decimal("1"))
+    assert wallet_daily_cash(conn, w, days=90, now=NOW, max_trades=3) == [
+        (D2, Decimal("4"), Decimal("0")),
+    ]
+
+
 def test_positions_are_capped_and_ordered(conn):
     w = add_wallet(conn)
     for i in range(130):
@@ -245,6 +256,25 @@ def test_wallet_without_stats_shows_request_button_and_post_sets_flag(client, co
     (requested,) = one(conn, "SELECT stats_requested_at FROM wallets WHERE id = :w", w=w)
     assert requested is not None
     assert "Stats requested" in client.get(f"/wallets/{W1}").text
+
+
+def test_request_stats_keeps_the_time_of_a_pending_request(client, conn):
+    # The enrich loop serves the oldest request first: asking again must not move a waiting
+    # wallet to the end of the queue.
+    waiting = add_wallet(conn, address=W1, stats_requested_at=NOW - 3 * HOUR)
+    again = add_wallet(
+        conn, address=W2, stats_requested_at=NOW - 3 * HOUR, stats_fetched_at=NOW - 2 * HOUR
+    )
+    refetch = add_wallet(
+        conn, address=W3, stats_requested_at=NOW - HOUR, stats_fetched_at=NOW - 2 * HOUR
+    )
+    for address in (W1, W2, W3):
+        r = client.post(f"/wallets/{address}/request-stats", follow_redirects=False)
+        assert r.status_code == 303
+    sql = "SELECT stats_requested_at FROM wallets WHERE id = :w"
+    assert one(conn, sql, w=waiting) == (NOW - 3 * HOUR,)
+    assert one(conn, sql, w=again) == (NOW,)  # answered before: a new request
+    assert one(conn, sql, w=refetch) == (NOW - HOUR,)
 
 
 def test_request_stats_with_foreign_origin_is_refused(client, conn):
