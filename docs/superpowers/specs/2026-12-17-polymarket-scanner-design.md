@@ -310,9 +310,11 @@ lists page by keyset, 50 rows.
 - Wallet names, market titles and notes are untrusted text: templates escape
   everything, there is no inline JavaScript, responses carry a
   `Content-Security-Policy` of `default-src 'self'; img-src 'self' data:`, and
-  a `POST` with a foreign `Origin` header is refused. The interface has no
-  login, so these are its only protection against a hostile web page opened
-  in the same browser.
+  a state-changing request with a foreign `Origin` header is refused. A
+  request whose `Host` header is not `localhost`, `127.0.0.1` or the
+  configured `POLSCAN_WEB_HOST` is answered with 400, which stops DNS
+  rebinding. The interface has no login, so these are its only protection
+  against a hostile web page opened in the same browser.
 
 ## 8. Constraints
 
