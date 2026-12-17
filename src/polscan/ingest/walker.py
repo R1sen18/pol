@@ -4,7 +4,8 @@ Rows of one timestamp are committed only after a smaller timestamp was seen or t
 feed ended, so a transaction (all its rows share one timestamp) is never stored in
 part. Every page is one database transaction: `store_batch` for the complete rows,
 then the stream's state row with the cursor of the earliest page that still
-contributes carried rows.
+contributes carried rows. A stored `resume_cursor` therefore means that the stream's
+last walk is unfinished; the last page of a walk sets it to NULL.
 """
 
 import logging
@@ -22,6 +23,9 @@ from polscan.schema import ingest_state
 log = logging.getLogger(__name__)
 
 MAX_EMPTY_PAGES = 20
+# Stored `resume_cursor` of an unfinished walk whose carried rows begin on the head page.
+# NULL means that no walk is unfinished. The API rejects an empty cursor, so it is free.
+HEAD = ""
 PROGRESS_EVERY_PAGES = 25
 
 
@@ -31,6 +35,8 @@ class TradeSource(Protocol):
 
 @dataclass
 class WalkResult:
+    """`completed` is false when the walk ended at an unchanged head (`unchanged_top_ts`)."""
+
     pages: int
     stats: BatchStats
     top_ts: int | None
@@ -93,15 +99,20 @@ def run_walk(
     stream: str,
     stop_ts: int,
     resume_cursor: str | None = None,
+    unchanged_top_ts: int | None = None,
 ) -> WalkResult:
-    """Walk from `resume_cursor` (None: the head) to the first page reaching below `stop_ts`.
+    """Walk from `resume_cursor` (None or `HEAD`: the head) to the first page reaching
+    below `stop_ts`.
 
     Rows below `stop_ts` are discarded. Raises `RuntimeError` after `MAX_EMPTY_PAGES`
     consecutive empty pages and when a page points to the cursor it was requested with.
+
+    With `unchanged_top_ts`, a first page whose newest timestamp is not above it ends the
+    walk at once: nothing is stored, the state row is not touched and `completed` is false.
     """
     carry: list[TradeRow] = []
-    carry_cursor = resume_cursor
-    cursor = resume_cursor
+    cursor = resume_cursor or None
+    carry_cursor = cursor
     top_ts: int | None = None
     pages = 0
     empty_pages = 0
@@ -116,6 +127,11 @@ def run_walk(
             min_ts = min(r.timestamp for r in page.rows)
         else:
             empty_pages += 1
+        if pages == 1 and unchanged_top_ts is not None and top_ts is not None:
+            if top_ts <= unchanged_top_ts:
+                return WalkResult(
+                    pages=1, stats=BatchStats(rows=len(page.rows)), top_ts=top_ts, completed=False
+                )
         last = page.next_cursor is None or (min_ts is not None and min_ts < stop_ts)
         if not last:
             if page.next_cursor == page.request_cursor:
@@ -139,7 +155,7 @@ def run_walk(
                 conn,
                 stream,
                 walk_stop_ts=stop_ts,
-                resume_cursor=None if last else carry_cursor,
+                resume_cursor=None if last else carry_cursor or HEAD,
             )
         total = total + stats
         log.debug(

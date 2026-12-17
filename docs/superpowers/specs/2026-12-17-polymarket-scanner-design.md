@@ -174,11 +174,22 @@ first page whose smallest timestamp is below `stop_ts`, discard rows below
   (never the local clock, so a lagging feed is not skipped); an empty feed
   leaves it unchanged. Cycles
   repeat every `INGEST_POLL_SECONDS` (default 30).
+- Unchanged head: the API serves responses from a cache for up to 300
+  seconds, so several cycles in a row see the same head page. When the last
+  live walk ran to its end and the newest timestamp of the first page is not
+  above `covered_until`, the cycle ends after that one request: nothing is
+  stored, `covered_until` stays, and the job run says `head_unchanged`. Rows
+  that become visible later come with a new head, whose top timestamp is
+  newer; the walk under that head still goes down to `covered_until` minus
+  the overlap. The rule does not apply after the first start and after a walk
+  that failed or was stopped midway, until a walk has completed.
 - Backfill: `stop_ts = now - days`. After each committed page the state row
-  stores the cursor of the earliest page that still contributes carried rows.
-  `polscan ingest backfill --resume` continues an interrupted walk from that
-  cursor down to its original `stop_ts`. If the API rejects the stored cursor,
-  the walk restarts from the head; inserts are idempotent.
+  stores the cursor of the earliest page that still contributes carried rows
+  (an empty string while that is the head page); the last page of a walk sets
+  it to `NULL`. `polscan ingest backfill --resume` continues an interrupted
+  walk from that cursor, or from the head, down to its original `stop_ts`. If
+  the API rejects the stored cursor, the walk restarts from the head; inserts
+  are idempotent.
 
 Per committed batch, in one database transaction:
 
@@ -200,7 +211,14 @@ Per committed batch, in one database transaction:
 6. Write `ingest_state`.
 
 Each cycle writes one `job_runs` row with pages, rows fetched, rows inserted,
-`unpaired_tx`, `mixed_tx`, HTTP retries and the feed lag in seconds.
+`unpaired_tx`, `mixed_tx`, HTTP retries, the feed lag in seconds and
+`head_unchanged`.
+
+Stop. `polscan ingest run` and `polscan ingest backfill` treat SIGTERM like
+Ctrl-C: the open page transaction rolls back and the job run of the
+interrupted cycle or backfill is recorded as failed with the error
+`interrupted`. The live loop then exits with code 0, an interrupted backfill
+with code 1; it can be continued with `--resume`.
 
 HTTP. `429` and `503`: wait `Retry-After` seconds (default 5 when absent),
 then retry, at most 6 times. Other `5xx` and network errors: retry with

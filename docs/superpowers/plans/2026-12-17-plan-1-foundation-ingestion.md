@@ -526,10 +526,10 @@ git add -A && git commit -m "Add idempotent batch store with wallet and pair agg
 
 **Interfaces:**
 - Consumes: `store_batch`, `BatchStats`, `TradePage`, `TradeRow`, `CursorRejected`, `DataApi`, fixtures `engine`, `clean_db`.
-- Produces: `polscan.jobs.job_run(engine: Engine, job: str, *, now: datetime | None = None) -> ContextManager[dict]`: yields a mutable `stats` dict; `started_at` is `now` when given, else the wall clock (callers that receive a `now` pass it on, which keeps schedules testable); on exit inserts one `job_runs` row (`ok` true, or false with `error` set to the exception text, then re-raises). `polscan.jobs.last_ok_start(conn: Connection, job: str) -> datetime | None`.
+- Produces: `polscan.jobs.job_run(engine: Engine, job: str, *, now: datetime | None = None) -> ContextManager[dict]`: yields a mutable `stats` dict; `started_at` is `now` when given, else the wall clock (callers that receive a `now` pass it on, which keeps schedules testable); on exit inserts one `job_runs` row (`ok` true, or false with `error` set to the exception text, then re-raises). Every `BaseException` is recorded, so a stop by Ctrl-C or SIGTERM leaves a row too; a `KeyboardInterrupt` is recorded with the error text `interrupted`. `polscan.jobs.last_ok_start(conn: Connection, job: str) -> datetime | None`.
 - Produces: `class TradeSource(Protocol)` with `fetch_trades_page(self, cursor: str | None = None) -> TradePage`.
-- Produces: `@dataclass class WalkResult` with `pages: int`, `stats: BatchStats`, `top_ts: int | None`, `completed: bool`.
-- Produces: `run_walk(engine: Engine, source: TradeSource, *, stream: str, stop_ts: int, resume_cursor: str | None = None) -> WalkResult`.
+- Produces: `@dataclass class WalkResult` with `pages: int`, `stats: BatchStats`, `top_ts: int | None`, `completed: bool` (false only when the walk ended at an unchanged head, see `unchanged_top_ts`).
+- Produces: `run_walk(engine: Engine, source: TradeSource, *, stream: str, stop_ts: int, resume_cursor: str | None = None, unchanged_top_ts: int | None = None) -> WalkResult` and the constant `polscan.ingest.walker.HEAD = ""` (added in review). `HEAD` is the stored `resume_cursor` of an unfinished walk whose carried rows begin on the head page; the API answers an empty cursor with `400`, so the value cannot collide with a real cursor. `ingest_state.resume_cursor` is therefore `NULL` exactly when the stream's last walk ran to its end, and `run_walk` accepts `None` and `HEAD` alike as "start at the head". With `unchanged_top_ts`, a first page whose newest timestamp is not above it ends the walk at once: nothing is stored, the state row is not touched, and the result has `pages = 1`, `stats.rows` = rows of that page, `completed = False`.
 - Produces: `run_live_cycle(engine: Engine, source: TradeSource, settings: Settings, now: int, *, retry_counter: Callable[[], int] = lambda: 0) -> WalkResult` (`retry_counter` returns the HTTP client's running retry total; the CLI passes `lambda: client.retries`), `run_backfill(engine: Engine, source: TradeSource, days: int, now: int, *, resume: bool = False) -> WalkResult`, `run_live_loop(engine, source, settings, *, sleep=time.sleep, clock=time.time, max_cycles: int | None = None, retry_counter: Callable[[], int] = lambda: 0) -> None` (`retry_counter` is passed on to every cycle; added while implementing, because the loop is how the CLI runs cycles).
 - Produces (added while implementing): in `polscan.ingest.walker`, `@dataclass(frozen=True) class StreamState` (`covered_until`, `walk_stop_ts` in epoch seconds, `resume_cursor`), `read_state(conn, stream) -> StreamState | None` and `write_state(conn, stream, **cols)` (upsert; time columns in epoch seconds; columns not passed keep their value; sets `updated_at`). The runner and the CLI use them.
 - Produces (tests): `FakeSource(pages: list[list[TradeRow]], *, fail_on_call: int | None = None, reject_cursors: set[str] = frozenset())`; page `i` is requested with cursor `None` for `i == 0` and `f"c{i}"` otherwise; `next_cursor` is `f"c{i + 1}"` or `None` on the last page; attribute `calls: list[str | None]`. `fail_on_call` is the zero-based index of the request that raises `ApiError(500, None, "fake")`; a cursor in `reject_cursors` raises `CursorRejected`.
@@ -537,12 +537,14 @@ git add -A && git commit -m "Add idempotent batch store with wallet and pair agg
 Walk algorithm (`run_walk`):
 
 ```
-carry = []; carry_cursor = resume_cursor; cursor = resume_cursor; top_ts = None
+carry = []; cursor = resume_cursor or None; carry_cursor = cursor; top_ts = None
 loop:
     page = source.fetch_trades_page(cursor)
     if page.rows:
         top_ts = max(top_ts or 0, max(r.timestamp for r in page.rows))
         min_ts = min(r.timestamp for r in page.rows)
+    if first page and unchanged_top_ts is not None and page.rows and top_ts <= unchanged_top_ts:
+        return WalkResult(pages=1, stats=BatchStats(rows=len(page.rows)), top_ts=top_ts, completed=False)
     last = page.next_cursor is None or (page.rows and min_ts < stop_ts)
     rows = carry + page.rows
     if last:
@@ -556,17 +558,20 @@ loop:
         carry = [r for r in rows if r.timestamp == min_ts]
     complete = [r for r in complete if r.timestamp >= stop_ts]
     one transaction: store_batch(conn, complete); upsert ingest_state(stream) with
-        walk_stop_ts = stop_ts, resume_cursor = None if last else carry_cursor
+        walk_stop_ts = stop_ts, resume_cursor = None if last else (carry_cursor or HEAD)
     if last: return WalkResult(completed=True, ...)
     cursor = page.next_cursor
 ```
 
-- `run_live_cycle`: reads `ingest_state('live')`; a missing row or a `NULL` `covered_until` means `covered_until = now`. That start value is written to the state row before the walk, so a failed first cycle does not move the start of coverage forward (spec 7.1: on first start `covered_until` is the start time). Walks with `stop_ts = covered_until - settings.ingest_overlap_seconds` and no resume cursor. On completion sets `covered_until = top_ts` (the newest timestamp the feed served, not the local clock, so a lagging feed is not skipped); when the feed was empty (`top_ts is None`) `covered_until` stays as it was. Wraps the cycle in `job_run(engine, "ingest_live", now=...)` with stats `pages`, `rows`, `inserted`, `paired_tx`, `unpaired_tx`, `mixed_tx`, `http_retries` (increase of `retry_counter()` during the cycle), `lag_seconds` (`now - top_ts`, `None` for an empty feed).
+- `run_live_cycle`: reads `ingest_state('live')`; a missing row or a `NULL` `covered_until` means `covered_until = now`. That start value is written to the state row before the walk, together with `resume_cursor = HEAD`, so a failed first cycle does not move the start of coverage forward (spec 7.1: on first start `covered_until` is the start time) and the state says that no walk has run to its end yet. Walks with `stop_ts = covered_until - settings.ingest_overlap_seconds` and no resume cursor. On completion sets `covered_until = top_ts` (the newest timestamp the feed served, not the local clock, so a lagging feed is not skipped); when the feed was empty (`top_ts is None`) `covered_until` stays as it was. Wraps the cycle in `job_run(engine, "ingest_live", now=...)` with stats `pages`, `rows`, `inserted`, `paired_tx`, `unpaired_tx`, `mixed_tx`, `http_retries` (increase of `retry_counter()` during the cycle), `lag_seconds` (`now - top_ts`, `None` for an empty feed), `head_unchanged` (see the next item).
+- Unchanged head (planner decision in review, 2026-12-17): the Data API serves every response from a cache for up to 300 seconds, so cycles 30 seconds apart see the same head page several times, and walking the overlap again reads the same cached pages. `run_live_cycle` therefore passes `unchanged_top_ts = covered_until` to `run_walk` when the stored `resume_cursor` is `NULL`, that is, when the last live walk ran to its end. A first page whose newest timestamp is not above `covered_until` then ends the cycle after that one request: nothing is stored, `covered_until` stays, and the job run is ok with `pages = 1`, `rows` as read, `inserted = 0`, `lag_seconds = now - top_ts` and `head_unchanged = true` (false in every other cycle). Why this is safe: `covered_until` moves only when a walk completed from its head down to `covered_until - overlap`, rows that become visible later come with a new head, and a new head has a newer top timestamp (about 20 rows per second). The skip never changes the state, so the next walk under a newer head still goes down to the old `covered_until` minus the overlap. The rule does not apply while `resume_cursor` is not `NULL`: after the first start (`covered_until` is then the local start time, not the top of a head that a walk covered) and after a walk that failed or was stopped midway. The marker is stored, so a restarted process decides the same way. One window remains: a process killed between the last page transaction (which clears the marker) and the `covered_until` update leaves the old `covered_until` with a cleared marker; the next walk then starts when the head is newer than that value and still goes down to it minus the overlap, so rows are stored later, not lost. Tests: `test_unchanged_head_ends_the_cycle_after_one_page`, `test_older_head_than_the_watermark_is_unchanged_too`, `test_new_head_is_walked_down_to_the_overlap`, `test_head_below_the_start_time_is_walked_until_a_walk_has_completed`, `test_first_cycle_that_fails_before_any_page_leaves_the_walk_unfinished`, `test_unfinished_walk_is_repeated_under_a_head_that_is_not_newer`.
 - Partitions ahead of time: `run_live_cycle` calls `ensure_month_partition` for the current and the next UTC month of `now`, for `trades` and `pair_daily`, in a short transaction of its own before the walk. Creating a partition takes an ACCESS EXCLUSIVE lock on the parent table until commit; doing it ahead of time in an otherwise empty transaction keeps that lock out of the page transactions. Test: `test_live_cycle_creates_partitions_for_this_and_next_month`.
 - Call `store_batch` at most once per database transaction (its lock order relies on that).
 - Guards in `run_walk`: raise `RuntimeError` after 20 consecutive empty pages, and when a page's `next_cursor` equals the cursor it was requested with.
-- `run_backfill`: with `resume=False` walks from the head with `stop_ts = now - days * 86400`. With `resume=True` it needs an `ingest_state('backfill')` row with a `resume_cursor` (otherwise it raises `ValueError`), ignores `days`, and continues from that cursor with the stored `walk_stop_ts`; on `CursorRejected` it clears the cursor and restarts from the head with the same stored `walk_stop_ts`. Job name `ingest_backfill`.
-- `run_live_loop`: runs cycles `ingest_poll_seconds` apart; an exception in a cycle is logged and the loop continues; once per UTC day, when `retention_months` is set, calls `drop_expired_partitions` for `trades` and `pair_daily`.
+- `run_backfill`: with `resume=False` it first writes `walk_stop_ts = now - days * 86400` and `resume_cursor = HEAD` to `ingest_state('backfill')` (from then on `--resume` continues this walk, not an older unfinished one), then walks from the head. With `resume=True` it needs an `ingest_state('backfill')` row with a `resume_cursor` (otherwise it raises `ValueError`), ignores `days`, and continues from that cursor with the stored `walk_stop_ts`; the cursor `HEAD` (a walk stopped while rows of its first page were still carried, or before its first page) continues from the head. On `CursorRejected` it sets the cursor to `HEAD` and restarts from the head with the same stored `walk_stop_ts`, once: a cursor rejected during that second walk fails the job, and the stored cursor keeps the walk resumable. Job name `ingest_backfill`.
+- A rejected cursor in a live walk fails the cycle like any other API error: the pages above it are stored (inserts are idempotent), `covered_until` does not move, and the next cycle starts at the head again.
+- `run_live_loop`: runs cycles `ingest_poll_seconds` apart; an exception in a cycle is logged and the loop continues; `KeyboardInterrupt` is not caught and ends the loop after the job run of the interrupted cycle was recorded. Once per UTC day (and at every start), when `retention_months` is set, it calls `drop_expired_partitions` for `trades` and `pair_daily` in a transaction of its own before the cycle; a failure is logged and tried again in the next cycle.
+- Stop signal (planner decision in review): `polscan ingest run` and `polscan ingest backfill` install a SIGTERM handler that raises `KeyboardInterrupt` (`cli._stop_on_sigterm`), so `docker compose stop` ends them the way Ctrl-C does: the open page transaction rolls back and the running job is recorded with `ok` false and the error `interrupted`. `ingest run` then logs `live ingest stopped` and exits with code 0; an interrupted backfill prints how to resume and exits with code 1.
 - `ingest_state.covered_until` and `walk_stop_ts` are `TIMESTAMPTZ` columns (Task 2). The walker and the runner work in epoch seconds and convert when they read and write the state row: `datetime.fromtimestamp(seconds, UTC)` and `int(value.timestamp())`.
 
 - [x] **Step 1: Write the failing tests**
@@ -622,6 +627,17 @@ def test_resume_after_crash_equals_uninterrupted_run(engine, clean_db):
     run_walk(engine, FakeSource(pages), stream="backfill", stop_ts=T)
     assert snapshot(engine) == interrupted
 
+# Added in review, tests/ingest/test_walker.py: a three-row transaction over three pages
+# (test_second_spanning_three_pages_is_stored_complete_and_paired_once), a page of one second
+# (test_page_of_a_single_second_commits_nothing_and_keeps_the_cursor), an empty page inside a
+# split transaction (test_empty_page_inside_a_split_transaction_keeps_the_carry), the head marker
+# (test_walk_stopped_while_head_rows_are_carried_stores_the_head_marker), rows and state in one
+# transaction (test_rows_and_state_of_a_page_are_one_transaction), and two tests that kill a walk
+# of a 16-row feed at every request and inside every page transaction, resume it from the stored
+# cursor and compare snapshot(engine) with the uninterrupted walk
+# (test_kill_between_pages_at_every_page_equals_uninterrupted_run,
+# test_kill_inside_a_page_transaction_equals_uninterrupted_run).
+
 # tests/ingest/test_runner.py
 def test_first_live_cycle_starts_at_now_minus_overlap(engine, clean_db):
     pages = [[row(T - 10, TX1, W1), row(T - 400, TX2, W1)]]
@@ -669,6 +685,19 @@ def test_backfill_restarts_from_head_when_cursor_is_rejected(engine, clean_db):
 
 def test_backfill_resume_without_stored_cursor_is_an_error(engine, clean_db):
     with pytest.raises(ValueError): run_backfill(engine, FakeSource([[]]), days=1, now=T, resume=True)
+
+# Added in review: the unchanged-head tests named above; interrupts
+# (test_interrupted_cycle_is_recorded_and_ends_the_loop,
+# test_interrupt_inside_a_page_transaction_rolls_the_page_back,
+# test_interrupted_backfill_is_recorded_and_resumes_from_the_head,
+# test_backfill_stopped_before_its_first_page_is_resumable_with_its_own_stop); rejected cursors
+# (test_rejected_cursor_fails_the_live_cycle_and_the_next_starts_at_the_head,
+# test_backfill_gives_up_when_the_restarted_walk_is_rejected_too,
+# test_backfill_restart_that_fails_at_once_stays_resumable); the commands
+# (test_sigterm_is_turned_into_keyboard_interrupt, test_ingest_run_cli_ends_with_exit_code_0_when_stopped,
+# test_backfill_cli_ends_with_an_error_code_when_stopped,
+# test_backfill_cli_resume_without_unfinished_walk_is_a_plain_error).
+# tests/test_jobs.py: test_job_run_records_an_interrupt_and_raises_it_again.
 ```
 
 - [x] **Step 2: Run to verify failure**
@@ -678,7 +707,7 @@ Expected: FAIL (modules missing).
 
 - [x] **Step 3: Implement `jobs.py`, `walker.py`, `runner.py` and the two CLI commands**
 
-The CLI commands build `ApiClient(settings.data_api_base, min_interval=..., max_retries=...)` and `DataApi(client, page_limit=settings.ingest_page_limit)`. `polscan ingest backfill --days N` (default 7) rejects `N` below 1 or above 62; `--resume` continues the stored walk and cannot be combined with `--days`. When a backfill is started without `--resume` while a stored cursor exists, print one line saying that an unfinished walk exists and how to resume it, then start the new walk.
+The CLI commands build `ApiClient(settings.data_api_base, min_interval=..., max_retries=...)` and `DataApi(client, page_limit=settings.ingest_page_limit)`. `polscan ingest backfill --days N` (default 7) rejects `N` below 1 or above 62; `--resume` continues the stored walk and cannot be combined with `--days`. When a backfill is started without `--resume` while a stored cursor exists, print one line saying that an unfinished walk exists and how to resume it, then start the new walk. `--resume` without a stored cursor prints `Error: no unfinished backfill walk is stored` and exits with code 1. Both commands call `_stop_on_sigterm()` before they start (see "Stop signal" above).
 
 - [x] **Step 4: Verify offline**
 

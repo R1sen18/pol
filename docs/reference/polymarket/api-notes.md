@@ -58,8 +58,24 @@ contract as served at `https://data-api.polymarket.com/v2/openapi.json`
   seconds and about 300 seconds (average around 100), and live cycles 30
   seconds apart see the same head for up to 5 minutes. No data is lost,
   because the watermark is the newest timestamp served and each walk goes
-  down to it minus the overlap; the cost is re-reading the overlap (about 12
-  pages of 1000 rows) per cycle.
+  down to it minus the overlap. Walking the overlap under an unchanged head
+  (about 12 pages of 1000 rows per cycle, 0 rows inserted) repeats the same
+  cursor URLs, so since the review of Task 6 a live cycle ends after its
+  first page when that page's newest timestamp is not above the watermark
+  (spec 7.1, "Unchanged head").
+- 2026-12-17 (review of plan 1 Task 6, live loop 16:28 to 16:36 UTC with a
+  30-second poll): the head page changed twice, about 300 seconds apart
+  (measured lag 30 to 54 seconds on a new head, rising to 300 on the cached
+  one). Each walk under a new head covered about 600 seconds of feed in 24
+  and 27 pages (23,144 and 26,630 rows, 39 and 44 rows per second with
+  `taker_only=false`, about twice the rate sampled at 11:00 UTC). All
+  36,039 transactions in the 58,147 rows stored had at least two rows, and
+  no transaction had rows with different timestamps.
+- 2026-12-17 (same review): a feed cursor issued at about 12:24 UTC was still
+  accepted at 16:37 UTC (`200`, 1000 rows continuing at the anchor), so
+  cursors live for at least four hours. The decoded cursor also carries a
+  row count `d` (the depth below the head: 335000) next to `ts`, `sq` and
+  the page size.
 
 ## GET /v2/trades
 

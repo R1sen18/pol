@@ -9,7 +9,14 @@ from typing import Any
 from sqlalchemy import Engine, text
 
 from polscan.config import Settings
-from polscan.ingest.walker import TradeSource, WalkResult, read_state, run_walk, write_state
+from polscan.ingest.walker import (
+    HEAD,
+    TradeSource,
+    WalkResult,
+    read_state,
+    run_walk,
+    write_state,
+)
 from polscan.jobs import job_run
 from polscan.partitions import (
     PARTITIONED_TABLES,
@@ -67,7 +74,13 @@ def run_live_cycle(
     *,
     retry_counter: Callable[[], int] = lambda: 0,
 ) -> WalkResult:
-    """Walk from the head down to the watermark minus the overlap, then move the watermark."""
+    """Walk from the head down to the watermark minus the overlap, then move the watermark.
+
+    The cycle ends after its first page when the head is unchanged: the last walk ran to
+    its end and the newest timestamp of the page is not above the watermark that walk
+    set. Responses are cached for 300 seconds, and rows that became visible later come
+    with a new head, which has a newer top.
+    """
     retries_before = retry_counter()
     with job_run(engine, "ingest_live", now=_utc(now)) as stats:
         try:
@@ -75,18 +88,29 @@ def run_live_cycle(
             with engine.begin() as conn:
                 state = read_state(conn, LIVE)
                 covered = state.covered_until if state is not None else None
+                # A stored cursor marks a walk that did not reach its stop timestamp: rows
+                # between the watermark and the head may be missing whatever the head says.
+                unfinished = state is not None and state.resume_cursor is not None
                 if covered is None:
                     # First start: the start time is the watermark, also if this cycle fails.
+                    # It is not the top of a head that a walk has covered, so mark the walk
+                    # as unfinished until one has run to its end.
                     covered = now
-                    write_state(conn, LIVE, covered_until=now)
+                    unfinished = True
+                    write_state(conn, LIVE, covered_until=now, resume_cursor=HEAD)
             result = run_walk(
-                engine, source, stream=LIVE, stop_ts=covered - settings.ingest_overlap_seconds
+                engine,
+                source,
+                stream=LIVE,
+                stop_ts=covered - settings.ingest_overlap_seconds,
+                unchanged_top_ts=None if unfinished else covered,
             )
-            if result.top_ts is not None:
+            if result.completed and result.top_ts is not None:
                 with engine.begin() as conn:
                     write_state(conn, LIVE, covered_until=result.top_ts)
             stats.update(_walk_stats(result))
             stats["lag_seconds"] = None if result.top_ts is None else now - result.top_ts
+            stats["head_unchanged"] = not result.completed
         finally:
             stats["http_retries"] = retry_counter() - retries_before
     return result
@@ -117,11 +141,15 @@ def run_backfill(
             except CursorRejected:
                 log.warning("stored backfill cursor was rejected; restarting from the head")
                 with engine.begin() as conn:
-                    write_state(conn, BACKFILL, resume_cursor=None)
+                    write_state(conn, BACKFILL, resume_cursor=HEAD)
                 result = run_walk(engine, source, stream=BACKFILL, stop_ts=stop_ts)
             stats["resumed"] = True
         else:
-            result = run_walk(engine, source, stream=BACKFILL, stop_ts=now - days * 86400)
+            stop_ts = now - days * 86400
+            with engine.begin() as conn:
+                # From here on `--resume` continues this walk, not an older unfinished one.
+                write_state(conn, BACKFILL, walk_stop_ts=stop_ts, resume_cursor=HEAD)
+            result = run_walk(engine, source, stream=BACKFILL, stop_ts=stop_ts)
             stats["resumed"] = False
         stats.update(_walk_stats(result))
     return result
@@ -159,11 +187,12 @@ def run_live_loop(
         try:
             result = run_live_cycle(engine, source, settings, now, retry_counter=retry_counter)
             log.info(
-                "live cycle: %d pages, %d rows, %d inserted, lag %s s",
+                "live cycle: %d pages, %d rows, %d inserted, lag %s s%s",
                 result.pages,
                 result.stats.rows,
                 result.stats.inserted,
                 None if result.top_ts is None else now - result.top_ts,
+                "" if result.completed else ", head unchanged",
             )
         except Exception:
             log.exception("live ingest cycle failed")

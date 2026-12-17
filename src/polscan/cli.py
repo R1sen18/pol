@@ -35,6 +35,20 @@ def _setup_logging() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
+def _raise_keyboard_interrupt(signum, frame) -> None:
+    raise KeyboardInterrupt
+
+
+def _stop_on_sigterm() -> None:
+    """Make SIGTERM (`docker compose stop`) end the command the way Ctrl-C does.
+
+    The open page transaction rolls back and the running job is recorded as interrupted.
+    """
+    import signal
+
+    signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
+
+
 def _data_api(settings):
     """HTTP client and trade feed reader for the Data API, built from the settings."""
     from polscan.polymarket.data_api import DataApi
@@ -51,14 +65,21 @@ def _data_api(settings):
 @ingest_app.command("run")
 def ingest_run() -> None:
     """Live ingest loop: walk the trade feed head every POLSCAN_INGEST_POLL_SECONDS."""
+    import logging
+
     from polscan.config import get_settings
     from polscan.db import get_engine
     from polscan.ingest import runner
 
     _setup_logging()
+    _stop_on_sigterm()
     settings = get_settings()
     client, api = _data_api(settings)
-    runner.run_live_loop(get_engine(), api, settings, retry_counter=lambda: client.retries)
+    try:
+        runner.run_live_loop(get_engine(), api, settings, retry_counter=lambda: client.retries)
+    except KeyboardInterrupt:
+        # An orderly stop: the next start continues from the stored watermark.
+        logging.getLogger(__name__).info("live ingest stopped")
 
 
 @ingest_app.command("backfill")
@@ -82,20 +103,30 @@ def ingest_backfill(
     if resume and days is not None:
         raise typer.BadParameter("--resume continues the stored walk and takes no --days")
     _setup_logging()
+    _stop_on_sigterm()
     settings = get_settings()
     engine = get_engine()
-    if not resume:
-        with engine.connect() as conn:
-            state = read_state(conn, runner.BACKFILL)
-        if state is not None and state.resume_cursor is not None:
-            typer.echo(
-                "An unfinished backfill walk exists (continue it with "
-                "`polscan ingest backfill --resume`); starting a new walk."
-            )
+    with engine.connect() as conn:
+        state = read_state(conn, runner.BACKFILL)
+    unfinished = state is not None and state.resume_cursor is not None
+    if resume and not unfinished:
+        typer.echo("Error: no unfinished backfill walk is stored", err=True)
+        raise typer.Exit(1)
+    if unfinished and not resume:
+        typer.echo(
+            "An unfinished backfill walk exists (continue it with "
+            "`polscan ingest backfill --resume`); starting a new walk."
+        )
     _client, api = _data_api(settings)
-    result = runner.run_backfill(
-        engine, api, days if days is not None else 7, int(time.time()), resume=resume
-    )
+    try:
+        result = runner.run_backfill(
+            engine, api, days if days is not None else 7, int(time.time()), resume=resume
+        )
+    except KeyboardInterrupt:
+        typer.echo(
+            "backfill interrupted; continue it with `polscan ingest backfill --resume`", err=True
+        )
+        raise typer.Exit(1) from None
     s = result.stats
     typer.echo(f"backfill done: {result.pages} pages, {s.rows} rows, {s.inserted} inserted")
 
