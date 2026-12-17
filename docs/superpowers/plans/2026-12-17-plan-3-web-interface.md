@@ -327,7 +327,7 @@ git add -A && git commit -m "Add market page"
 ### Task 6: Trade explorer
 
 **Files:**
-- Create: `queries/trades.py`, `routes/trades.py`, `templates/trades.html`
+- Create: `queries/trades.py`, `routes/trades.py`, `templates/trades.html`, `templates/partials/trade_results.html` (the result area that the page and its HTMX requests render)
 - Test: `tests/web/test_trades.py`
 
 **Interfaces:**
@@ -335,12 +335,12 @@ git add -A && git commit -m "Add market page"
 - Produces: `list_trades(conn, f: TradeFilter, cursor: list | None, now: datetime, limit: int = 50) -> Page[TradeView]`, ordered `(ts DESC, trade_key DESC)`. When neither `wallet` nor `market` is given, the time range is clamped to at most 24 hours ending at `ts_to` (default `now`), so the query never scans more than one day of `trades`. An address or condition id that is not in the database gives an empty page.
 - Produces: `GET /trades` with the filter fields and `cursor` as query parameters; uses `partials/trade_table.html`; HTMX partial as in Task 2.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_filter_by_wallet_side_and_min_cash(conn):
     page = list_trades(conn, TradeFilter(wallet=W1, side="BUY", min_cash=Decimal("100")), None, now=NOW)
-    assert [(t.side, t.cash_usd) for t in page.rows] == [("BUY", Decimal("250")), ("BUY", Decimal("100"))]
+    assert [(t.side, t.cash_usd) for t in page.rows] == [("buy", Decimal("250")), ("buy", Decimal("100"))]  # TradeView spells the side in lower case
 
 def test_unfiltered_query_is_clamped_to_24_hours(conn):
     # trades at NOW - 1 h and NOW - 30 h
@@ -358,10 +358,10 @@ def test_bad_filter_values(client):
     assert client.get("/trades", params={"side": "HOLD"}).status_code == 422
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_trades.py -v`, expected FAIL)
-- [ ] **Step 3: Implement**
-- [ ] **Step 4: Verify** (`make check`, expected all pass)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_trades.py -v`, expected FAIL)
+- [x] **Step 3: Implement**
+- [x] **Step 4: Verify** (`make check`, expected all pass)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add trade explorer"

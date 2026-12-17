@@ -1,0 +1,16 @@
+{#- Result area of the trade explorer; the page and its HTMX requests render it. -#}
+{% if clamped %}
+<p>Without a wallet or market filter the list covers at most 24 hours:
+  {{ window[0] | ts }} to {{ window[1] | ts }}.</p>
+{% endif %}
+{% if page.rows %}
+{% include "partials/trade_table.html" %}
+{% else %}
+<p class="empty">No trades match these filters.
+  {% if "wallet" in unknown %}No wallet with this address is in the database.{% endif %}
+  {% if "market" in unknown %}No market with this condition id is in the database.{% endif %}
+</p>
+{% endif %}
+{% if next_url %}
+<p><a href="{{ next_url }}" hx-get="{{ next_url }}" hx-target="#trade-results" hx-push-url="true">Next</a></p>
+{% endif %}

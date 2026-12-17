@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Trades{% endblock %}
+{% block content %}
+<h1>Trades</h1>
+<form class="filters" action="/trades" method="get"
+      hx-get="/trades" hx-target="#trade-results" hx-push-url="true">
+  <label>Wallet address
+    <input type="text" name="wallet" value="{{ f.wallet or '' }}" maxlength="100" placeholder="0x...">
+  </label>
+  <label>Market condition id
+    <input type="text" name="market" value="{{ f.market or '' }}" maxlength="100" placeholder="0x...">
+  </label>
+  <label>Side
+    <select name="side">
+      <option value="">Any</option>
+      <option value="BUY"{% if f.side == "BUY" %} selected{% endif %}>Buy</option>
+      <option value="SELL"{% if f.side == "SELL" %} selected{% endif %}>Sell</option>
+    </select>
+  </label>
+  <label>Minimum cash (USD)
+    <input type="number" name="min_cash" value="{{ f.min_cash if f.min_cash is not none else '' }}" min="0" step="any">
+  </label>
+  <label>From (UTC)
+    <input type="datetime-local" name="ts_from" value="{{ form_from }}">
+  </label>
+  <label>To (UTC)
+    <input type="datetime-local" name="ts_to" value="{{ form_to }}">
+  </label>
+  <button type="submit">Apply</button>
+</form>
+<div id="trade-results">
+{% include "partials/trade_results.html" %}
+</div>
+{% endblock %}
