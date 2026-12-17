@@ -237,10 +237,10 @@ git add -A && git commit -m "Add market metadata and resolution enrichment"
 **Interfaces:**
 - Consumes: `FakeDataApi`, `UserStats`, `Deposit`.
 - Produces: `STATS_MAX_AGE = timedelta(hours=24)`.
-- Produces: `request_wallet_stats(conn: Connection, wallet_ids: Sequence[int], now: datetime) -> None` (sets `stats_requested_at = now`).
-- Produces: `enrich_wallets(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 200) -> int`. Due: `stats_requested_at IS NOT NULL AND (stats_fetched_at IS NULL OR stats_fetched_at < stats_requested_at)`, oldest request first. For each: `get_user_stats` then `get_deposits`; stores `join_date`, `distinct_markets`, `realized_pnl`, `volume_usdc`, `stats` (the raw object), upserts `wallet_deposits` (`ts` and `usdc` are replaced on conflict; `get_deposits` returns one `Deposit` per transaction, so one statement never touches a key twice), sets `stats_fetched_at = now`. The numbers inside `UserStats.raw` are `Decimal` (the client parses JSON with `parse_float=Decimal`), which the JSONB serializer rejects with a `TypeError`: write `json.loads(json.dumps(stats.raw, default=str))`, which stores those numbers as strings. An unknown wallet (`None`) gets only `stats_fetched_at = now`. Any exception for one wallet is logged, that wallet's `stats_fetched_at` is set to `now` as well (so one bad wallet cannot block the queue), and the loop continues with the next. Returns the number of wallets processed. The function makes two or more HTTP calls per wallet, so callers keep `limit` small (see Task 8).
+- Produces: `request_wallet_stats(conn: Connection, wallet_ids: Sequence[int], now: datetime) -> None` (sets `stats_requested_at = now` only for wallets without a pending request; pending means `stats_requested_at IS NOT NULL` and (`stats_fetched_at IS NULL` or `stats_requested_at > stats_fetched_at`), so that a wallet asked for repeatedly keeps its place in the queue; contract shared with the insider detector of Task 5, test `test_pending_request_keeps_its_queue_position`).
+- Produces: `enrich_wallets(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 200) -> int`. Due: `stats_requested_at IS NOT NULL AND (stats_fetched_at IS NULL OR stats_fetched_at < stats_requested_at)`, oldest request first (ties by id). Each wallet runs inside a savepoint, so a failure rolls back that wallet's partial writes. For each: `get_user_stats` then `get_deposits`; stores `join_date`, `distinct_markets`, `realized_pnl`, `volume_usdc`, `stats` (the raw object), upserts `wallet_deposits` (`ts` and `usdc` are replaced on conflict; `get_deposits` returns one `Deposit` per transaction, so one statement never touches a key twice), sets `stats_fetched_at = now`. The numbers inside `UserStats.raw` are `Decimal` (the client parses JSON with `parse_float=Decimal`), which the JSONB serializer rejects with a `TypeError`: write `json.loads(json.dumps(stats.raw, default=str))`, which stores those numbers as strings. An unknown wallet (`None`) gets only `stats_fetched_at = now`. Any exception for one wallet is logged, that wallet's `stats_fetched_at` is set to `now` as well (so one bad wallet cannot block the queue), and the loop continues with the next. Returns the number of wallets processed. The function makes two or more HTTP calls per wallet, so callers keep `limit` small (see Task 8).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_stores_stats_and_deposits(conn):
@@ -263,10 +263,10 @@ def test_api_error_for_one_wallet_does_not_stop_the_others(conn): ...
 def test_wallet_never_requested_is_not_fetched(conn): ...
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/enrich/test_wallets.py -v`, expected FAIL)
-- [ ] **Step 3: Implement `wallets.py`**
-- [ ] **Step 4: Verify** (`make check`, expected all pass)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/enrich/test_wallets.py -v`, expected FAIL)
+- [x] **Step 3: Implement `wallets.py`**
+- [x] **Step 4: Verify** (`make check`, expected all pass)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add wallet statistics and deposit enrichment"
