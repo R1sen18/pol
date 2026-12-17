@@ -421,7 +421,7 @@ git add -A && git commit -m "Add deterministic trade keys and counterparty pairi
 - Produces: `@dataclass class BatchStats` with integer fields `rows`, `inserted`, `paired_tx`, `unpaired_tx`, `mixed_tx` (all default 0) and `__add__`.
 - Produces: `store_batch(conn: Connection, rows: Sequence[TradeRow]) -> BatchStats`. `rows` must hold complete transactions. Runs inside the caller's transaction and performs steps 1 to 5 of spec 7.1: upsert wallets (`name` and `pseudonym` overwritten when non-empty, `first_trade_ts` least, `last_trade_ts` greatest), markets (`condition_id`, `title`, `slug`, `event_slug`, `last_trade_ts` greatest; never overwrite a non-empty title with an empty one), tokens (`token_id`, `market_id`, `outcome`, `outcome_index`); ensure partitions for every month present; insert trades with `ON CONFLICT DO NOTHING RETURNING trade_key`; add only the inserted rows to `wallet_token_stats`; pair transactions whose rows were all inserted (`paired_tx`), count transactions where only some were inserted (`mixed_tx`) and those where `pair_transaction` returned `None` (`unpaired_tx`); add pairs to `pair_daily` (day is the UTC date of the timestamp; `wallet_lo` and `wallet_hi` are the two wallets' ids as `least(id_a, id_b)` and `greatest(id_a, id_b)`, whatever the order of their addresses; `market_id` is the id of the pair's `condition_id`). Every insert or update of `wallet_token_stats` sets `updated_at = now()`. `cash_usd = size * price`, `side` is 1 for `BUY` and -1 for `SELL`. Use one multi-row statement per table, not one statement per row.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def _count(conn, table): return conn.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
@@ -486,19 +486,19 @@ def test_empty_batch(conn):
     assert store_batch(conn, []) == BatchStats()
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `uv run pytest tests/ingest/test_store.py -v`
 Expected: FAIL (`store` missing).
 
-- [ ] **Step 3: Implement `store_batch`**
+- [x] **Step 3: Implement `store_batch`**
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 Run: `make check`
 Expected: all pass.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add idempotent batch store with wallet and pair aggregates"
