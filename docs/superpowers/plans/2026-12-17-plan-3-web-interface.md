@@ -237,12 +237,12 @@ git add -A && git commit -m "Add signal detail page and review form"
 **Interfaces:**
 - Produces: `get_wallet(conn, address: str) -> WalletProfile | None` (all `wallets` columns; lookup by lowercased address; `None` unless the text matches `^0x[0-9a-fA-F]{40}$`).
 - Produces: `wallet_positions(conn, wallet_id, limit: int = 100) -> list[PositionView]` (per token: market title and condition id, outcome, `buy_shares`, `buy_cash`, `sell_shares`, `sell_cash`, `net_shares`, `avg_buy_price`, `final_price`, `first_ts`, `last_ts`; ordered by `buy_cash` descending).
-- Produces: `wallet_daily_cash(conn, wallet_id, days: int = 90, now: datetime) -> list[tuple[date, Decimal, Decimal]]` (UTC day, buy cash, sell cash, from `trades`).
-- Produces: `wallet_deposits(conn, wallet_id, limit: int = 50)`, `wallet_counterparties(conn, wallet_id, days: int = 30, now: datetime, limit: int = 20)` (other wallet address, fills, cash, from `pair_daily`), `wallet_signals(conn, wallet_id, limit: int = 50) -> list[SignalRow]`.
+- Produces: `wallet_daily_cash(conn, wallet_id, days: int = 90, *, now: datetime, max_trades: int = DAILY_CASH_MAX_TRADES) -> list[tuple[date, Decimal, Decimal]]` (UTC day, buy cash, sell cash, from `trades`). Reads at most the newest `max_trades` (100,000) trades of the window through `(wallet_id, ts)`; when the window holds more, the oldest day of that sample is incomplete and left out. Added in Task 4 so that the page stays fast for a market maker with millions of trades.
+- Produces: `wallet_deposits(conn, wallet_id, limit: int = 50)`, `wallet_counterparties(conn, wallet_id, days: int = 30, *, now: datetime, limit: int = 20)` (other wallet address, fills, cash, from `pair_daily`; self trades left out), `wallet_signals(conn, wallet_id, limit: int = 50) -> list[SignalRow]`.
 - Produces: `GET /wallets/{address}`; `POST /wallets/{address}/request-stats` (sets `stats_requested_at = now()`, redirects `303`).
 - The page links to `https://polymarket.com/profile/<address>`. This URL pattern was not verified on 2026-12-17 (host not reachable from the planning session); open it once by hand and correct the pattern if it does not resolve.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_wallet_page_sections(client, conn):
@@ -271,10 +271,10 @@ def test_empty_wallet_renders(client, conn): ...          # wallet row only: 200
 def test_hostile_pseudonym_is_escaped(client, conn): ...
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_wallet_page.py -v`, expected FAIL)
-- [ ] **Step 3: Implement.** The chart JSON goes into `<script type="application/json" id="wallet-daily-cash">`, built with the `tojson` filter; below the canvas, the same numbers as a table inside `<details>`.
-- [ ] **Step 4: Verify** (`make check`, expected all pass)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_wallet_page.py -v`, expected FAIL)
+- [x] **Step 3: Implement.** The chart JSON goes into `<script type="application/json" id="wallet-daily-cash">`, built with the `tojson` filter; below the canvas, the same numbers as a table inside `<details>`.
+- [x] **Step 4: Verify** (`make check`, expected all pass)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add wallet page"

@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+{% block title %}Wallet {{ w.address | short_addr }}{% endblock %}
+{% block content %}
+<h1>Wallet <span class="mono">{{ w.address }}</span></h1>
+<p>
+  <a href="https://polymarket.com/profile/{{ w.address }}" rel="noopener noreferrer">Polymarket profile</a>
+  | <a href="/trades?wallet={{ w.address }}">Trades of this wallet</a>
+</p>
+
+<h2>Profile</h2>
+<table class="facts">
+  <tbody>
+    <tr><th>Name</th><td>{{ w.name or "n/a" }}</td></tr>
+    <tr><th>Pseudonym</th><td>{{ w.pseudonym or "n/a" }}</td></tr>
+    <tr><th>First trade seen</th><td>{{ w.first_trade_ts | ts }}</td></tr>
+    <tr><th>Last trade seen</th><td>{{ w.last_trade_ts | ts }}</td></tr>
+    <tr><th>Joined</th><td>{{ w.join_date | ts }}</td></tr>
+    <tr><th>Distinct markets</th><td class="num">{{ w.distinct_markets if w.distinct_markets is not none else "n/a" }}</td></tr>
+    <tr><th>Realized PnL</th><td class="num">{{ w.realized_pnl | usd }}</td></tr>
+    <tr><th>Volume</th><td class="num">{{ w.volume_usdc | usd }}</td></tr>
+    <tr><th>Stats fetched</th><td>{{ w.stats_fetched_at | ts }}</td></tr>
+  </tbody>
+</table>
+<form class="filters" method="post" action="/wallets/{{ w.address }}/request-stats">
+  {% if w.stats_fetched_at is none %}<span class="empty">No stats fetched yet.</span>{% endif %}
+  {% if w.stats_pending %}<span class="empty">Stats requested {{ w.stats_requested_at | ts }}; the enrich loop fetches them.</span>{% endif %}
+  <button type="submit">{{ "Request stats" if w.stats_fetched_at is none else "Refresh stats" }}</button>
+</form>
+
+<h2>Signals</h2>
+<p class="disclaimer">Signals are statistical indicators for manual review, not evidence of wrongdoing.</p>
+{% if signals_page.rows %}
+{% with page = signals_page %}{% include "partials/signal_table.html" %}{% endwith %}
+{% else %}
+<p class="empty">No signals for this wallet.</p>
+{% endif %}
+
+<h2>Positions</h2>
+{% if positions %}
+<table>
+  <thead>
+    <tr>
+      <th>Market</th>
+      <th>Outcome</th>
+      <th class="num">Bought shares</th>
+      <th class="num">Buy cash</th>
+      <th class="num">Sold shares</th>
+      <th class="num">Sell cash</th>
+      <th class="num">Net shares</th>
+      <th class="num">Avg buy price</th>
+      <th class="num">Final price</th>
+      <th>First fill</th>
+      <th>Last fill</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for p in positions %}
+    <tr>
+      <td><a href="/markets/{{ p.market_condition_id }}">{{ p.market_title or (p.market_condition_id | short_addr) }}</a></td>
+      <td>{{ p.outcome or "" }}</td>
+      <td class="num">{{ p.buy_shares | shares }}</td>
+      <td class="num">{{ p.buy_cash | usd }}</td>
+      <td class="num">{{ p.sell_shares | shares }}</td>
+      <td class="num">{{ p.sell_cash | usd }}</td>
+      <td class="num">{{ p.net_shares | shares }}</td>
+      <td class="num">{{ p.avg_buy_price if p.avg_buy_price is not none else "n/a" }}</td>
+      <td class="num">{{ p.final_price if p.final_price is not none else "open" }}</td>
+      <td>{{ p.first_ts | ts }}</td>
+      <td>{{ p.last_ts | ts }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<p class="empty">The {{ positions | length }} positions with the largest buy cash at most.</p>
+{% else %}
+<p class="empty">No positions recorded.</p>
+{% endif %}
+
+<h2>Daily buy and sell cash</h2>
+<p class="empty">Last {{ daily_cash_days }} days, from at most the newest {{ "{:,}".format(daily_cash_max_trades) }} trades of the wallet.</p>
+<div class="chart"><canvas data-chart="wallet-daily-cash"></canvas></div>
+<script type="application/json" id="wallet-daily-cash">{{ chart | tojson }}</script>
+{% if daily_cash %}
+<details>
+  <summary>Table</summary>
+  <table>
+    <thead><tr><th>Day</th><th class="num">Buy cash</th><th class="num">Sell cash</th></tr></thead>
+    <tbody>
+      {% for day, buy, sell in daily_cash %}
+      <tr><td>{{ day }}</td><td class="num">{{ buy | usd }}</td><td class="num">{{ sell | usd }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</details>
+{% else %}
+<p class="empty">No trades in the last {{ daily_cash_days }} days.</p>
+{% endif %}
+
+<h2>Deposits</h2>
+{% if deposits %}
+<table>
+  <thead><tr><th>Time</th><th class="num">USDC</th><th>Transaction</th></tr></thead>
+  <tbody>
+    {% for d in deposits %}
+    <tr>
+      <td>{{ d.ts | ts }}</td>
+      <td class="num">{{ d.usdc | usd }}</td>
+      <td><a class="mono" href="https://polygonscan.com/tx/{{ d.tx_hash }}" rel="noopener noreferrer">{{ d.tx_hash | short_addr }}</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No deposits recorded.</p>
+{% endif %}
+
+<h2>Counterparties</h2>
+{% if counterparties %}
+<p class="empty">Wallets on the other side of this wallet's fills in the last {{ counterparty_days }} days, by cash.</p>
+<table>
+  <thead><tr><th>Wallet</th><th class="num">Fills</th><th class="num">Cash</th></tr></thead>
+  <tbody>
+    {% for c in counterparties %}
+    <tr>
+      <td><a class="mono" href="/wallets/{{ c.address }}">{{ c.name or (c.address | short_addr) }}</a></td>
+      <td class="num">{{ c.n_fills }}</td>
+      <td class="num">{{ c.cash_usd | usd }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No counterparties in the last {{ counterparty_days }} days.</p>
+{% endif %}
+{% endblock %}
