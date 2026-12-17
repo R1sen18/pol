@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}{{ m.title or (m.condition_id | short_addr) }}{% endblock %}
+{% block content %}
+<h1>{{ m.title or "Untitled market" }}</h1>
+<p class="disclaimer">Signals are statistical indicators for manual review, not evidence of wrongdoing.</p>
+<table class="facts">
+  <tbody>
+    <tr><th>Condition id</th><td class="mono">{{ m.condition_id }}</td></tr>
+    {% if m.slug %}<tr><th>Slug</th><td class="mono">{{ m.slug }}</td></tr>{% endif %}
+    <tr>
+      <th>Tags</th>
+      <td>{% if m.tags %}{{ m.tags | join(", ") }}{% else %}<span class="empty">none recorded</span>{% endif %}</td>
+    </tr>
+    <tr><th>Start</th><td>{{ m.start_date | ts }}</td></tr>
+    <tr><th>End</th><td>{{ m.end_date | ts }}</td></tr>
+    <tr><th>Closed</th><td>{% if m.closed %}yes{% if m.closed_time %}, {{ m.closed_time | ts }}{% endif %}{% else %}no{% endif %}</td></tr>
+    <tr><th>Resolution</th><td>{{ m.resolution_status or "n/a" }}{% if m.resolved_at %}, {{ m.resolved_at | ts }}{% endif %}</td></tr>
+    {% if m.neg_risk is not none %}<tr><th>Negative risk</th><td>{{ "yes" if m.neg_risk else "no" }}</td></tr>{% endif %}
+    <tr><th>Volume</th><td>{{ m.volume_usd | usd }}</td></tr>
+    <tr><th>Liquidity</th><td>{{ m.liquidity_usd | usd }}</td></tr>
+    <tr><th>Last trade</th><td>{{ m.last_trade_ts | ts }}</td></tr>
+    <tr><th>Metadata fetched</th><td>{{ m.meta_fetched_at | ts }}</td></tr>
+    <tr>
+      <th>Links</th>
+      <td>
+        <a href="{{ trades_url }}">Trades in this market</a>
+        {% if polymarket_url %}
+        | <a href="{{ polymarket_url }}" rel="noopener noreferrer">Polymarket event page</a>
+        {% endif %}
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Outcomes</h2>
+{% if m.tokens %}
+<table>
+  <thead>
+    <tr><th>Outcome</th><th class="num">Final price</th><th>Resolved</th><th>Token id</th></tr>
+  </thead>
+  <tbody>
+    {% for t in m.tokens %}
+    <tr>
+      <td>{{ t.label }}</td>
+      <td class="num">{{ t.final_price if t.final_price is not none else "n/a" }}</td>
+      <td>{{ "yes" if t.resolved else "no" }}</td>
+      <td class="mono">{{ t.token_id }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No tokens recorded.</p>
+{% endif %}
+
+<h2>Hourly average trade price</h2>
+{% if chart_rows %}
+<p class="empty">Cash-weighted average per hour, {{ chart_days }} days up to {{ chart_end | ts }}.</p>
+<div class="chart"><canvas data-chart="market-prices"></canvas></div>
+<script type="application/json" id="market-prices">{{ chart | tojson }}</script>
+<details>
+  <summary>Table</summary>
+  <table>
+    <thead>
+      <tr><th>Hour</th>{% for name in chart_outcomes %}<th class="num">{{ name }}</th>{% endfor %}</tr>
+    </thead>
+    <tbody>
+      {% for hour, cells in chart_rows %}
+      <tr><td>{{ hour }}</td>{% for c in cells %}<td class="num">{{ c or "" }}</td>{% endfor %}</tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</details>
+{% else %}
+<p class="empty">No trades in the last {{ chart_days }} days up to {{ chart_end | ts }}.</p>
+{% endif %}
+
+<h2>Largest positions</h2>
+{% if positions %}
+<table>
+  <thead>
+    <tr>
+      <th>Wallet</th>
+      <th>Outcome</th>
+      <th class="num">Bought</th>
+      <th class="num">Buy cash</th>
+      <th class="num">Avg buy price</th>
+      <th class="num">Sold</th>
+      <th class="num">Sell cash</th>
+      <th class="num">Net shares</th>
+      <th class="num">Final price</th>
+      <th>First fill</th>
+      <th>Last fill</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for p in positions %}
+    <tr>
+      <td>
+        <a class="mono" href="/wallets/{{ p.wallet_address }}">{{ p.wallet_address | short_addr }}</a>
+        {% if p.wallet_name %}{{ p.wallet_name }}{% endif %}
+      </td>
+      <td>{{ p.outcome or "" }}</td>
+      <td class="num">{{ p.buy_shares | shares }}</td>
+      <td class="num">{{ p.buy_cash | usd }}</td>
+      <td class="num">{{ p.avg_buy_price if p.avg_buy_price is not none else "n/a" }}</td>
+      <td class="num">{{ p.sell_shares | shares }}</td>
+      <td class="num">{{ p.sell_cash | usd }}</td>
+      <td class="num">{{ p.net_shares | shares }}</td>
+      <td class="num">{{ p.final_price if p.final_price is not none else "n/a" }}</td>
+      <td>{{ p.first_ts | ts }}</td>
+      <td>{{ p.last_ts | ts }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No positions recorded.</p>
+{% endif %}
+
+<h2>Signals</h2>
+{% if signals %}
+{% with page = {"rows": signals} %}{% include "partials/signal_table.html" %}{% endwith %}
+{% else %}
+<p class="empty">No signals for this market.</p>
+{% endif %}
+{% endblock %}

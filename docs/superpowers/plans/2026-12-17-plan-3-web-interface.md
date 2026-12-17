@@ -289,12 +289,12 @@ git add -A && git commit -m "Add wallet page"
 - Test: `tests/web/test_market_page.py`
 
 **Interfaces:**
-- Produces: `get_market(conn, condition_id: str) -> MarketView | None` (all `markets` columns, `tags: list[str]`, `tokens: list[TokenView]` with outcome, `resolved`, `final_price`; `None` unless the text matches `^0x[0-9a-fA-F]{62,64}$`).
-- Produces: `market_hourly_prices(conn, market_id, days: int = 30, now: datetime) -> dict[str, list[tuple[datetime, Decimal]]]` (per outcome: hour, cash-weighted average price `sum(cash_usd) / sum(size)`).
-- Produces: `market_top_positions(conn, market_id, limit: int = 50) -> list[PositionView]` (largest `buy_cash` first, with wallet address and name), `market_signals(conn, market_id, limit: int = 50) -> list[SignalRow]`.
+- Produces: `get_market(conn, condition_id: str) -> MarketView | None` (all `markets` columns, `tags: list[str]`, `tokens: list[TokenView]` with outcome, `resolved`, `final_price`; `None` unless the text matches `^0[xX][0-9a-fA-F]{62,64}$`; looked up lowercased).
+- Produces: `market_hourly_prices(conn, market_id, days: int = 30, now: datetime) -> dict[str, list[tuple[datetime, Decimal]]]` (per outcome: hour, cash-weighted average price `sum(cash_usd) / sum(size)`, trades in `(now - days, now]`). The page passes `now = markets.last_trade_ts` (the current time when it is not set), so a market that stopped trading still shows its last 30 days.
+- Produces: `market_top_positions(conn, market_id, limit: int = 50) -> list[PositionView]` (largest `buy_cash` first, with wallet address and name; `PositionView` here is its own dataclass in `queries/markets.py`, because Task 4 defines its `PositionView` in parallel and without wallet columns), `market_signals(conn, market_id, limit: int = 50) -> list[SignalRow]`.
 - Produces: `GET /markets/{condition_id}`; link to `https://polymarket.com/event/<event_slug>` when `event_slug` is set (pattern not verified, same note as Task 4).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_market_page_sections(client, conn):
@@ -313,10 +313,10 @@ def test_unknown_and_malformed_ids_are_404(client):
     assert client.get("/markets/0x12").status_code == 404
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_market_page.py -v`, expected FAIL)
-- [ ] **Step 3: Implement**
-- [ ] **Step 4: Verify** (`make check`, expected all pass)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_market_page.py -v`, expected FAIL)
+- [x] **Step 3: Implement**
+- [x] **Step 4: Verify** (`make check`, expected all pass)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add market page"
