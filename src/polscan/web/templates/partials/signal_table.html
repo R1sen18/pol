@@ -1,0 +1,45 @@
+<table>
+  <thead>
+    <tr>
+      <th class="num">Score</th>
+      <th>Severity</th>
+      <th>Type</th>
+      <th>Wallet</th>
+      <th>Market</th>
+      <th>Outcome</th>
+      <th>Status</th>
+      <th>Created</th>
+      <th>Reasons</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for s in page.rows %}
+    <tr data-signal-id="{{ s.id }}">
+      <td class="num"><a href="/signals/{{ s.id }}">{{ s.score }}</a></td>
+      <td class="severity-{{ s.severity }}">{{ s.severity }}</td>
+      <td><a href="/signals/{{ s.id }}">{{ s.detector_label }}</a></td>
+      <td>
+        <a class="mono" href="/wallets/{{ s.wallet_address }}">{{ s.wallet_name or (s.wallet_address | short_addr) }}</a>
+        {% if s.related_wallet_address and s.related_wallet_address != s.wallet_address %}
+        and <a class="mono" href="/wallets/{{ s.related_wallet_address }}">{{ s.related_wallet_address | short_addr }}</a>
+        {% endif %}
+      </td>
+      <td>
+        {% if s.market_condition_id %}
+        <a href="/markets/{{ s.market_condition_id }}">{{ s.market_title or (s.market_condition_id | short_addr) }}</a>
+        {% endif %}
+      </td>
+      <td>{{ s.outcome or "" }}</td>
+      <td>{{ s.status }}</td>
+      <td>{{ s.created_at | ts }}</td>
+      <td>{{ s.reasons | join("; ") }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% if not page.rows %}
+<p class="empty">No signals match these filters.</p>
+{% endif %}
+{% if next_url %}
+<p><a href="{{ next_url }}" hx-get="{{ next_url }}" hx-target="#signal-table" hx-push-url="true">Next</a></p>
+{% endif %}

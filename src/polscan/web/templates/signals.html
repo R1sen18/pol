@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Signals{% endblock %}
+{% block content %}
+<h1>Signals</h1>
+<p class="disclaimer">Signals are statistical indicators for manual review, not evidence of wrongdoing.</p>
+<form class="filters" action="/signals" method="get"
+      hx-get="/signals" hx-target="#signal-table" hx-push-url="true">
+  <label>Type
+    <select name="detector">
+      <option value="">Any</option>
+      {% for key, label in detector_labels.items() %}
+      <option value="{{ key }}"{% if f.detector == key %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Severity
+    <select name="severity">
+      <option value="">Any</option>
+      {% for v in severities %}<option value="{{ v }}"{% if f.severity == v %} selected{% endif %}>{{ v }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Status
+    <select name="status">
+      <option value="">Any</option>
+      {% for v in statuses %}<option value="{{ v }}"{% if f.status == v %} selected{% endif %}>{{ v }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Outcome
+    <select name="outcome">
+      <option value="">Any</option>
+      {% for v in outcomes %}<option value="{{ v }}"{% if f.outcome == v %} selected{% endif %}>{{ v }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Tag (slug)
+    <input type="text" name="tag" value="{{ f.tag or '' }}" maxlength="200">
+  </label>
+  <label>Created from
+    <input type="date" name="date_from" value="{{ f.date_from or '' }}">
+  </label>
+  <label>Created to
+    <input type="date" name="date_to" value="{{ f.date_to or '' }}">
+  </label>
+  <label>Minimum score
+    <input type="number" name="min_score" value="{{ f.min_score }}" min="0" max="100">
+  </label>
+  <label>Sort
+    <select name="sort">
+      <option value="score"{% if f.sort == "score" %} selected{% endif %}>Score</option>
+      <option value="time"{% if f.sort == "time" %} selected{% endif %}>Newest</option>
+    </select>
+  </label>
+  <button type="submit">Apply</button>
+</form>
+<div id="signal-table">
+{% include "partials/signal_table.html" %}
+</div>
+{% endblock %}

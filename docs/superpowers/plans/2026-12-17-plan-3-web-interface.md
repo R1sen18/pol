@@ -121,7 +121,7 @@ git add -A && git commit -m "Add web application skeleton with vendored HTMX and
 - Produces: `list_signals(conn: Connection, f: SignalFilter, cursor: list | None, limit: int = 50) -> Page[SignalRow]`. Sort `score`: `(score DESC, id DESC)`; sort `time`: `(created_at DESC, id DESC)`; the cursor holds the last row's sort values.
 - Produces: `GET /signals` with query parameters named like the filter fields plus `cursor`. Invalid enum or number values give `422` (FastAPI validation).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_empty_state(client):
@@ -162,10 +162,10 @@ def test_bad_inputs(client):
     assert client.get("/signals", params={"cursor": "garbage!"}).status_code == 400
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_signals_list.py -v`, expected FAIL)
-- [ ] **Step 3: Implement query, route and templates.** The filter form uses `hx-get="/signals"`, `hx-target` on the table container and `hx-push-url="true"`; the "Next" link carries the cursor the same way.
-- [ ] **Step 4: Verify** (`make check`, expected all pass)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_signals_list.py -v`, expected FAIL)
+- [x] **Step 3: Implement query, route and templates.** The filter form uses `hx-get="/signals"`, `hx-target` on the table container and `hx-push-url="true"`; the "Next" link carries the cursor the same way.
+- [x] **Step 4: Verify** (`make check`, expected all pass)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add signal list with filters and keyset paging"
