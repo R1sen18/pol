@@ -57,9 +57,9 @@
   - `get_event_tags(self, event_ids: Sequence[int]) -> dict[int, list[Tag]]`: `GET /events/keyset` with one `id` parameter per id (50 per request), `closed=any`, `limit=100`.
 - All datetimes are timezone-aware UTC. Gamma sends two formats: `2026-12-17T20:00:00Z` and `2026-12-17 11:09:37.221319+00`; parse both.
 
-- [ ] **Step 1: Extend `scripts/record_fixtures.py` and record** one real response per fixture file (the recorder replaces the values of the profile fields `bio` and `profile_image`/`profileImage`/`profile_image_optimized` with an empty string in every fixture it writes, the existing trade pages included, because the code never reads them; nothing else is altered), each written through the script's `ascii_json` helper so that the files stay ASCII (`tests/polymarket/test_data_api_trades.py::test_recorded_fixtures_are_ascii` checks every `tests/fixtures/**/*.json`) (tokens and resolutions for three condition ids taken from the recorded trade page plus one condition that is already resolved, taken from Gamma `/markets/keyset?closed=true&order=closedTime&ascending=false&limit=3`, so that the resolutions fixture holds at least one row with `resolved_at`; user stats for one wallet of that page, `user_stats_unknown` for `0x` + `"0" * 39 + "1"`, deposits for the same wallet, Gamma markets and events for the same conditions). If the network refuses a host, stop and report.
+- [x] **Step 1: Extend `scripts/record_fixtures.py` and record** one real response per fixture file (the recorder replaces the values of the profile fields `bio` and `profile_image`/`profileImage`/`profile_image_optimized` with an empty string in every fixture it writes, the existing trade pages included, because the code never reads them; nothing else is altered), each written through the script's `ascii_json` helper so that the files stay ASCII (`tests/polymarket/test_data_api_trades.py::test_recorded_fixtures_are_ascii` checks every `tests/fixtures/**/*.json`) (tokens and resolutions for three condition ids taken from the recorded trade page plus one condition that is already resolved, taken from Gamma `/markets/keyset?closed=true&order=closedTime&ascending=false&limit=3`, so that the resolutions fixture holds at least one row with `resolved_at`; user stats for one wallet of that page, `user_stats_unknown` for `0x` + `"0" * 39 + "1"`, deposits for the same wallet, Gamma markets and events for the same conditions). If the network refuses a host, stop and report.
 
-- [ ] **Step 2: Write the failing tests** (fixtures served through `httpx.MockTransport`; `requests` is the list of URLs sent)
+- [x] **Step 2: Write the failing tests** (fixtures served through `httpx.MockTransport`; `requests` is the list of URLs sent)
 
 ```python
 def test_get_tokens_batches_by_50_and_parses():
@@ -68,7 +68,7 @@ def test_get_tokens_batches_by_50_and_parses():
     assert isinstance(out[0], TokenInfo) and len(out[0].condition_id) == 66
 
 def test_get_resolutions_skips_malformed_ids_and_keeps_the_rest():
-    good = "0x" + "a" * 64; short = "0x" + "a" * 62
+    good = "0x" + "a" * 64; short = "0x" + "b" * 62  # "a" * 62 would be a substring of good
     api.get_resolutions([good, short])
     assert len(requests) == 1 and short not in requests[0] and good in requests[0]
 
@@ -107,19 +107,19 @@ def test_events_keyset_accepts_several_ids(): ...      # two ids in, two events 
 def test_tokens_returns_66_char_condition_ids(): ...
 ```
 
-- [ ] **Step 3: Run to verify failure**
+- [x] **Step 3: Run to verify failure**
 
 Run: `uv run pytest tests/polymarket -v`
 Expected: the new tests FAIL (methods missing).
 
-- [ ] **Step 4: Implement the readers**
+- [x] **Step 4: Implement the readers**
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 Run: `make check && uv run pytest -m live tests/live/test_reads_contract.py -v`
 Expected: all pass. A failing live test means the API differs from `api-notes.md`: stop and report.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add -A && git commit -m "Add readers for tokens, resolutions, user stats, deposits and Gamma metadata"

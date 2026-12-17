@@ -131,6 +131,14 @@ Observed on the live feed:
   `opposite_token_id` and `clob_index` (not used).
 - `GET /v2/resolutions?condition=` (up to 20): `status`, `resolved_at`
   (RFC 3339), `payouts`, `reporter`, `was_disputed`.
+  Observed 2026-12-17 (recording plan 2 fixtures): `/v2/tokens` sent
+  `final_price` as a JSON number (`1.0`, `0.0`) for `binary` tokens in the same
+  hour in which it had sent the string `"0.0"`, so both forms occur. Neither
+  `/v2/tokens` nor `/v2/resolutions` carries a `pagination` object; the body is
+  only `{"data": [...]}`. A condition reported `status: "resolved"` without
+  `resolved_at` (and without `payouts`) seconds after its market closed; a
+  later request had both. A token can still have `final_price: null` while
+  `/v2/resolutions` already reports its condition as resolved.
 - `GET /v2/user-stats?user=`: `join_date` (epoch seconds or `null`), `trades`
   (count of DISTINCT MARKETS, not fills), `biggest_win`, `all_time_pnl` object
   with `realized_pnl`, `volume_usdc`, `trade_count` and more; the spec allows
@@ -152,9 +160,14 @@ Observed on the live feed:
   `resolutionStatus` (`active`, `resolved`, ...), `events[0].id`,
   `events[0].slug`. Not every condition id seen in trades is listed in Gamma
   (4 of 5 in one probe).
+  Observed 2026-12-17: market `id` and `events[].id` are JSON strings
+  (`"7833505"`), `volumeNum` and `liquidityNum` are numbers or `null`;
+  `startDate`/`endDate` use `2026-12-17T16:10:00Z`, `closedTime` uses
+  `2026-12-17 12:00:38.270822+00`. Without `next_cursor` the key is absent.
 - `GET /events/keyset?id=<id>&closed=any&limit=100` returns
   `{"events": [...], "next_cursor"}`; each event has `tags` with `id`, `label`,
   `slug`. Gamma `category` fields were `null` in the probe; use tags.
+  Observed 2026-12-17: event `id` and tag `id` are JSON strings (`"1312"`).
 - `GET /public-profile?address=`: `createdAt`, `proxyWallet`, `name`,
   `pseudonym`, `verifiedBadge`. `404` when no profile exists.
 

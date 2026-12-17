@@ -28,3 +28,15 @@ def test_ascii_json_escapes_text_and_keeps_number_literals(record_fixtures):
 def test_ascii_json_leaves_ascii_bodies_unchanged(record_fixtures):
     body = b'{"data": [{"token_id": "123", "note": "a\\u00b0b"}]}'
     assert record_fixtures.ascii_json(body) == body
+
+
+def test_blank_profile_fields_blanks_only_profile_values(record_fixtures):
+    body = (
+        b'{"data": [{"bio": "a \\"b\\"", "profile_image": "https://x/y.png", "price": 0.10,'
+        b' "profileImage": "z", "profile_image_optimized": "", "name": "n", "pi": null}]}'
+    )
+    out = record_fixtures.blank_profile_fields(body)
+    assert out == (
+        b'{"data": [{"bio": "", "profile_image": "", "price": 0.10,'
+        b' "profileImage": "", "profile_image_optimized": "", "name": "n", "pi": null}]}'
+    )
