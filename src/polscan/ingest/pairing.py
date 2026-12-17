@@ -41,7 +41,9 @@ def pair_transaction(rows: Sequence[TradeRow]) -> list[Pair] | None:
 
     total = sum((r.size for r in rows), Decimal(0))
     tolerance = TAKER_TOLERANCE_PER_ROW * (len(rows) - 1)
-    takers = [i for i, r in enumerate(rows) if abs(r.size - (total - r.size)) <= tolerance]
+    # One-sided: the feed leaves out fills below 0.01 shares, so the other rows can only
+    # fall short of the taker. A symmetric bound also accepts the row next to a small fill.
+    takers = [i for i, r in enumerate(rows) if 0 <= r.size - (total - r.size) <= tolerance]
     if len(takers) != 1:
         return None
     taker_index = takers[0]
