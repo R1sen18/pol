@@ -321,7 +321,7 @@ Pairing rule (spec 7.1 step 5). `rows` are all rows of one transaction hash.
 - More than 2 rows: the taker is the row with `0 <= size - sum(remaining sizes) <= 0.01 * (len(rows) - 1)`. At most one row can satisfy this. No such row: `None`. One pair per remaining ("other") row. The bound is one-sided on purpose: the feed leaves out fills below 0.01 shares, so the served other rows can only fall short of the taker. A symmetric bound (`abs(...)`) also accepts the row next to a 0.01-share fill and returned two candidates for 3 of 1005 live transactions on 2026-12-17 (sizes 10.01, 0.01, 10.0); in all 1005 the taker's size equaled the sum exactly.
 - For each pair: `wallet_lo, wallet_hi = sorted((taker_or_first.proxy_wallet, other.proxy_wallet))`, `condition_id = other.condition_id`, `shares = other.size`, `cash = other.size * other.price`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/ingest/test_keys.py
@@ -377,19 +377,19 @@ def test_single_row_returns_none():
     assert pair_transaction([make_trade_row()]) is None
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `uv run pytest tests/ingest/test_keys.py tests/ingest/test_pairing.py -v`
 Expected: FAIL (modules missing).
 
-- [ ] **Step 3: Implement `keys.py` and `pairing.py`**
+- [x] **Step 3: Implement `keys.py` and `pairing.py`**
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 Run: `make check`
 Expected: all pass.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add deterministic trade keys and counterparty pairing"

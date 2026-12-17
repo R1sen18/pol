@@ -30,6 +30,7 @@ packages = ["src/polscan"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 addopts = "-m 'not live'"
 markers = [
     "live: calls the real Polymarket API (run with pytest -m live)",
