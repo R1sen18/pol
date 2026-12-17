@@ -442,7 +442,7 @@ git add -A && git commit -m "Add search for wallets and markets"
 - Produces: `GET /`.
 - Produces: `scripts/smoke_web.py BASE_URL`: requests `/`, `/signals`, `/trades`, `/search?q=test`, `/healthz`, plus the first signal, wallet and market linked from `/signals` when there is one; exits non-zero on any status of 500 or above, printing the failing URL.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_empty_database_dashboard(client):
@@ -472,15 +472,15 @@ def test_dashboard_has_both_charts(client, conn):
     assert 'data-chart="ingest-rows-per-hour"' in body and 'data-chart="signals-per-day"' in body
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_dashboard.py -v`, expected FAIL)
-- [ ] **Step 3: Implement dashboard, compose service, README section "Web interface", smoke script.** The README section says that the interface answers only under `localhost`, `127.0.0.1` and the value of `POLSCAN_WEB_HOST` (Global Constraints).
-- [ ] **Step 4: Verify offline** (`make check`, expected all pass; `docker compose config --quiet`, expected exit code 0)
-- [ ] **Step 5: Verify in a browser-like run**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_dashboard.py -v`, expected FAIL)
+- [x] **Step 3: Implement dashboard, compose service, README section "Web interface", smoke script.** The README section says that the interface answers only under `localhost`, `127.0.0.1` and the value of `POLSCAN_WEB_HOST` (Global Constraints).
+- [x] **Step 4: Verify offline** (`make check`, expected all pass; `docker compose config --quiet`, expected exit code 0)
+- [x] **Step 5: Verify in a browser-like run**
 
 Run: `uv run polscan web &` then `uv run python scripts/smoke_web.py http://127.0.0.1:8000`, then stop the server by its process id.
 Expected: the script prints every URL with a status below 500 and exits 0. Where a headless browser is available (Claude Code cloud sessions ship Playwright with Chromium), also load `/` and one wallet page, confirm both canvases drew and the console shows no error and no CSP violation, and attach the screenshots to the task report.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add -A && git commit -m "Add dashboard, web compose service and smoke check"

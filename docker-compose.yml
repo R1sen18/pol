@@ -45,5 +45,22 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Web interface on http://127.0.0.1:8000 of the host. Inside the container it binds to all
+  # interfaces so that the port mapping reaches it; the mapping publishes it on 127.0.0.1 only.
+  web:
+    <<: *polscan
+    command: ["web"]
+    restart: unless-stopped
+    environment:
+      POLSCAN_DATABASE_URL: postgresql+psycopg://polscan:polscan@db:5432/polscan
+      POLSCAN_WEB_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:

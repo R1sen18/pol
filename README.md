@@ -151,6 +151,36 @@ than that many months once a day; unset, all history is kept.
   contract tests re-check them.
 - One person may use several wallets; separate accounts are not linked.
 
+## Web interface
+
+```bash
+uv run polscan web            # http://127.0.0.1:8000
+```
+
+With Docker Compose, `docker compose up -d` also starts the service `web`
+(`polscan web`, restarts unless stopped). It binds to `0.0.0.0` inside its
+container (`POLSCAN_WEB_HOST=0.0.0.0` is set for that service only) and is
+published on `127.0.0.1:8000` of the host only.
+
+The interface reads and writes the database only; it never calls the
+Polymarket APIs. It has no login: keep it on the loopback address. It
+answers only requests whose `Host` header names `localhost`, `127.0.0.1` or
+the value of `POLSCAN_WEB_HOST` (any port), and refuses all others with
+`400` (protection against DNS rebinding). To open it under another name, for
+example a LAN address, set `POLSCAN_WEB_HOST` to that name.
+
+Pages: the dashboard (`/`: live ingest health, job status, detection
+funnel, signals per day, wallets with the highest open scores), signals with
+filters and review, wallets, markets, trades and search. Signals are
+statistical indicators for manual review, not evidence of wrongdoing.
+
+Smoke check of a running interface (every page must answer below `500`; it
+also follows the first signal, wallet and market linked from `/signals`):
+
+```bash
+uv run python scripts/smoke_web.py http://127.0.0.1:8000
+```
+
 ## Settings
 
 All settings are environment variables with the prefix `POLSCAN_`. A `.env`
