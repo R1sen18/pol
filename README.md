@@ -359,7 +359,13 @@ Polymarket APIs. It has no login: keep it on the loopback address. It
 answers only requests whose `Host` header names `localhost`, `127.0.0.1` or
 the value of `POLSCAN_WEB_HOST` (any port), and refuses all others with
 `400` (protection against DNS rebinding). To open it under another name, for
-example a LAN address, set `POLSCAN_WEB_HOST` to that name.
+example a LAN address, set `POLSCAN_WEB_HOST` to that name. A request that
+changes something (saving a review, requesting statistics) is refused with
+`403` when its `Origin` header names another site, and the pages cannot be
+framed by or embedded in another site. These rules protect against a hostile
+web page in the same browser, not against other people: everyone who can
+reach the port can read everything and change review states, so do not
+publish it on a network you do not trust.
 
 Pages: the dashboard (`/`: live ingest health, job status, detection
 funnel, signals per day, wallets with the highest open scores), signals with

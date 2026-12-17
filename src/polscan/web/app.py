@@ -17,7 +17,25 @@ from polscan.web import routes
 from polscan.web.formatting import FILTERS
 
 HERE = Path(__file__).resolve().parent
-CSP = "default-src 'self'; img-src 'self' data:"
+# `default-src` covers neither framing, form targets nor `<base>`; those are named one by one.
+CSP = (
+    "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; "
+    "form-action 'self'; frame-ancestors 'none'"
+)
+# The interface has no login, so another site must get no handle on it: no framing
+# (clickjacking of the review form), no opener reference, no embedding of its pages as a
+# resource (which would tell that site whether a wallet or signal page exists). The referrer
+# policy keeps wallet addresses out of the Referer header of the links to other sites. It must
+# not be `no-referrer`: browsers then send `Origin: null` with the interface's own form posts,
+# which the cross-site check below refuses.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": CSP,
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 
@@ -80,7 +98,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
             response = PlainTextResponse("Cross-site request refused.", status_code=403)
         else:
             response = await call_next(request)
-        response.headers["Content-Security-Policy"] = CSP
+        response.headers.update(SECURITY_HEADERS)
         return response
 
     @app.exception_handler(StarletteHTTPException)
@@ -92,10 +110,10 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
     @app.exception_handler(Exception)
     async def server_error(request: Request, exc: Exception) -> HTMLResponse:
-        # Starlette answers unhandled errors outside of `security`, so the header is set here.
+        # Starlette answers unhandled errors outside of `security`, so the headers are set here.
         # The exception is raised again after this response and reaches the server log.
         response = _error_page(request, 500, "Internal server error.")
-        response.headers["Content-Security-Policy"] = CSP
+        response.headers.update(SECURITY_HEADERS)
         return response
 
     @app.get("/healthz")

@@ -221,7 +221,7 @@ interrupted cycle or backfill is recorded as failed with the error
 `interrupted`. The live loop then exits with code 0, an interrupted backfill
 with code 1; it can be continued with `--resume`.
 
-HTTP. `429` and `503`: wait `Retry-After` seconds (default 5 when absent),
+HTTP. `429` and `503`: wait `Retry-After` seconds (default 5 when absent, at most 300),
 then retry, at most 6 times. Other `5xx` and network errors: retry with
 exponential backoff from 1 second, at most 6 times. `4xx` other than `429`:
 raise. A failed cycle is logged in `job_runs` and the loop continues.
@@ -350,7 +350,12 @@ lists page by keyset, 50 rows.
   indicators for manual review, not evidence of wrongdoing."
 - Wallet names, market titles and notes are untrusted text: templates escape
   everything, there is no inline JavaScript, responses carry a
-  `Content-Security-Policy` of `default-src 'self'; img-src 'self' data:`, and
+  `Content-Security-Policy` of `default-src 'self'; img-src 'self' data:;
+  object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors
+  'none'` together with `X-Frame-Options: DENY`, `X-Content-Type-Options:
+  nosniff`, `Referrer-Policy: same-origin`, `Cross-Origin-Opener-Policy:
+  same-origin` and `Cross-Origin-Resource-Policy: same-origin` (no framing by
+  another site, no probing of its pages as resources), and
   a state-changing request with a foreign `Origin` header is refused. A
   request whose `Host` header is not `localhost`, `127.0.0.1` or the
   configured `POLSCAN_WEB_HOST` is answered with 400, which stops DNS

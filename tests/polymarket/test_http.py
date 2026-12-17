@@ -3,7 +3,7 @@ from decimal import Decimal
 import httpx
 import pytest
 
-from polscan.polymarket.http import ApiClient, ApiError
+from polscan.polymarket.http import MAX_RETRY_AFTER, ApiClient, ApiError
 
 
 def make_client(responses, *, max_retries=6, min_interval=0.0, clock=None):
@@ -155,3 +155,15 @@ def test_request_url_params_and_headers():
     assert request.url.params.multi_items() == [("a", "1"), ("b", "x y")]
     assert request.headers["User-Agent"] == "polscan"
     assert request.headers["Accept-Encoding"] == "gzip"
+
+
+def test_retry_after_is_capped():
+    # A wrong or hostile header must not put the process to sleep for hours.
+    client, sleeps, _ = make_client(
+        [
+            httpx.Response(429, headers={"Retry-After": "86400"}, json={"error": "slow down"}),
+            httpx.Response(200, json={"data": []}),
+        ]
+    )
+    assert client.get_json("/x") == {"data": []}
+    assert sleeps == [MAX_RETRY_AFTER] and MAX_RETRY_AFTER == 300.0

@@ -17,7 +17,7 @@
 - All constraints of plan 1 apply (English and ASCII only, `Decimal`, offline default tests, real PostgreSQL in tests).
 - The server binds to `settings.web_host` (default `127.0.0.1`). No authentication.
 - Jinja2 autoescape stays on. No `|safe` on any value that originates from the database. Wallet names, pseudonyms, market titles and notes are untrusted text.
-- No inline JavaScript and no inline event handlers. Every response carries `Content-Security-Policy: default-src 'self'; img-src 'self' data:`.
+- No inline JavaScript and no inline event handlers. Every response carries `Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` and the headers `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Resource-Policy: same-origin` (constant `SECURITY_HEADERS` in `app.py`). The directives after `img-src` and the five headers were added by the security review of 2026-12-17: `default-src` does not cover framing, so another site could frame the interface and steer clicks onto the review form; the resource policy keeps another site from probing which wallet and signal pages exist. The referrer policy must not be `no-referrer`: browsers then send `Origin: null` with the interface's own form posts, which the cross-site rule below refuses.
 - A request with any method other than `GET`, `HEAD` or `OPTIONS` whose `Origin` header is present and names another host or port than the request's `Host` (or is `null` or unparsable) is answered with `403`. A request without `Origin` is let through: browsers send the header with every cross-site `POST`, command line clients and the tests send none.
 - A request whose `Host` header names anything but `localhost`, `127.0.0.1` or `settings.web_host` (any port) is answered with `400`. This stops a hostile page that points its own host name at `127.0.0.1` (DNS rebinding). Added in the review of Task 1; the spec does not ask for it. Consequence: the interface cannot be opened under another name (for example a LAN address) unless `POLSCAN_WEB_HOST` is set to that name.
 - Route modules live in `src/polscan/web/routes/`; each defines `router = APIRouter()`, and `create_app` includes every module of that package. No task edits `app.py` to add a page. Route functions take the database connection as `conn: Conn` (`polscan.web.deps.Conn`) and render with `polscan.web.app.templates`.
@@ -69,7 +69,7 @@ def test_static_vendor_files_are_served(client):
     assert client.get("/static/vendor/chart.umd.js").status_code == 200
 
 def test_csp_header_on_every_response(client):
-    assert client.get("/healthz").headers["content-security-policy"] == "default-src 'self'; img-src 'self' data:"
+    assert client.get("/healthz").headers["content-security-policy"] == CSP   # the policy of Global Constraints
 
 def test_unknown_route_renders_404_page(client):
     r = client.get("/nope")

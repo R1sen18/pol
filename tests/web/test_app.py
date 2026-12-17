@@ -11,7 +11,18 @@ from polscan.web import routes
 from polscan.web.app import HERE, create_app, templates
 from polscan.web.deps import Conn
 
-CSP = "default-src 'self'; img-src 'self' data:"
+CSP = (
+    "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; "
+    "form-action 'self'; frame-ancestors 'none'"
+)
+# Sent with every response next to the policy above.
+HARDENING_HEADERS = {
+    "x-frame-options": "DENY",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "same-origin",
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-resource-policy": "same-origin",
+}
 
 
 def test_healthz(client):
@@ -45,6 +56,35 @@ def test_unhandled_error_renders_500_page_with_csp_header(engine):
         r = c.get("/boom")
     assert r.status_code == 500 and "<nav" in r.text and "secret detail" not in r.text
     assert r.headers["content-security-policy"] == CSP
+
+
+def test_hardening_headers_on_every_response(client, engine):
+    responses = [
+        client.get("/healthz"),
+        client.get("/nope"),
+        client.get("/static/app.css"),
+        client.post("/healthz", headers={"Origin": "https://evil.example"}),
+        client.get("/healthz", headers={"Host": "evil.example"}),
+    ]
+    app = create_app(engine)
+
+    @app.get("/boom")
+    def boom():
+        raise RuntimeError("boom")
+
+    with TestClient(app, base_url="http://localhost", raise_server_exceptions=False) as c:
+        responses.append(c.get("/boom"))
+    assert [r.status_code for r in responses] == [200, 404, 200, 403, 400, 500]
+    for r in responses:
+        assert {name: r.headers.get(name) for name in HARDENING_HEADERS} == HARDENING_HEADERS
+
+
+def test_pages_cannot_be_framed_by_another_site(client):
+    # A hostile page that frames the interface could trick the user into clicking "Save" on
+    # a review form (clickjacking); `default-src` does not cover framing.
+    r = client.get("/")
+    assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    assert r.headers["x-frame-options"] == "DENY"
 
 
 def test_unknown_route_renders_404_page(client):

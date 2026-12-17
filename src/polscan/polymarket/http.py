@@ -10,6 +10,9 @@ from typing import Any
 import httpx
 
 DEFAULT_RETRY_AFTER = 5.0
+# Longest wait a `Retry-After` header can ask for; a wrong or hostile value must not stop a
+# loop for hours.
+MAX_RETRY_AFTER = 300.0
 TIMEOUT_SECONDS = 30.0
 
 
@@ -38,7 +41,7 @@ def _retry_after(response: httpx.Response) -> float:
         return DEFAULT_RETRY_AFTER
     if not math.isfinite(seconds):
         return DEFAULT_RETRY_AFTER
-    return max(seconds, 0.0)
+    return min(max(seconds, 0.0), MAX_RETRY_AFTER)
 
 
 def _error_from(response: httpx.Response) -> ApiError:
@@ -57,7 +60,7 @@ def _error_from(response: httpx.Response) -> ApiError:
 class ApiClient:
     """GET JSON from one API host, at most one request per `min_interval` seconds.
 
-    429 and 503 wait `Retry-After` seconds (5 when absent); other 5xx answers and
+    429 and 503 wait `Retry-After` seconds (5 when absent, at most 300); other 5xx answers and
     transport errors back off 1, 2, 4, ... seconds. After `max_retries` retries the
     last failure is raised as `ApiError`. Other 4xx answers raise at once.
     """
