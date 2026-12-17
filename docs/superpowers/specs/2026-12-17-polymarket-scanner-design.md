@@ -87,7 +87,8 @@ about 110,000 rows per day), then pull full history per flagged wallet. Cheap,
 but a bet split into small fills and nearly all wash trading are invisible.
 Rejected by the owner's ingest decision.
 
-B. Full feed through the Data API (chosen). About 1.9 million rows per day,
+B. Full feed through the Data API (chosen). About 1.9 to 3.3 million rows per day
+(1.9 estimated from a first sample, 3.27 million counted on 2026-12-16),
 one cursor walk, counterparties recoverable per transaction hash. Costs disk
 and needs careful deduplication because rows have no id.
 

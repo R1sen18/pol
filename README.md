@@ -1,9 +1,9 @@
 # polscan
 
 polscan collects the public Polymarket trade feed into PostgreSQL and keeps
-per-wallet and per-counterparty aggregates of it. Later parts derive signals
-for insider-style positions, abnormally successful wallets and wash trading
-from these tables and show them in a local web interface for one person to
+per-wallet and per-counterparty aggregates of it. From these tables it
+derives signals for insider-style positions, abnormally successful wallets
+and wash trading and shows them in a local web interface for one person to
 review.
 
 The tool produces leads for a human to judge. A signal is a statistical
@@ -37,9 +37,13 @@ The first command builds the `polscan` image and starts six services:
 | `web` | runs `polscan web` on `127.0.0.1:8000` of the host, restarts unless stopped; starts only after `migrate` succeeded |
 
 The second command loads the last 7 days of history in a one-off container
-(see "Backfill" below; 7 days take about two hours). The live loop and a
-backfill may run at the same time: inserts are idempotent. After the
-backfill, evaluate the loaded history once:
+(see "Backfill" below; 7 days take about three and a half hours). The live
+loop and a backfill may run at the same time: inserts are idempotent. While
+`ingest` and `enrich` are running, the backfill is a third process on the
+same API host; add `-e POLSCAN_HTTP_MIN_INTERVAL_SECONDS=1.5` after `--rm`
+to keep the three together below 5 requests per second (the backfill then
+takes three times as long). After the backfill, evaluate the loaded history
+once:
 
 ```bash
 docker compose run --rm detect detect run --once --full
@@ -88,9 +92,10 @@ FROM job_runs WHERE job = 'ingest_live' ORDER BY started_at DESC LIMIT 10;
 Feed lag of up to 5 minutes is normal. The API serves its pages through a
 cache with `max-age=300`, so the newest page can be up to 300 seconds old
 (measured lag between a few seconds and about 300, average around 100). No
-data is lost: each cycle walks down to the newest timestamp the feed served,
-minus the overlap. The price is re-reading the overlap, about 12 pages of
-1000 rows per cycle.
+data is lost: each walk goes down to the newest timestamp the feed served,
+minus the overlap. A cycle that finds the newest page unchanged ends after
+that one page (`head_unchanged` in the job's stats), so most cycles between
+two cache refreshes cost one request.
 
 ### Backfill
 
@@ -105,9 +110,11 @@ walk that was stopped or failed continues with `--resume` down to its
 original limit, without `--days`. Starting a new walk while an unfinished
 one is stored prints a notice and replaces it.
 
-Measured speed: about 2,000 rows per second at 2 requests per second
-(`POLSCAN_HTTP_MIN_INTERVAL_SECONDS` 0.5). One day of history is about
-1.9 million rows and takes roughly 16 minutes; 7 days take about two hours.
+Measured speed: about 1,950 rows per second at 2 requests per second
+(`POLSCAN_HTTP_MIN_INTERVAL_SECONDS` 0.5): a backfill of 2 days on
+2026-12-17 stored 6.5 million rows in 55 minutes. One day of history was
+about 3.3 million rows and takes roughly 28 minutes; 7 days take about three
+and a half hours.
 
 The feed serves at most the current and the previous month. Older history
 cannot be loaded, whatever `--days` says.
@@ -128,11 +135,13 @@ once a day from cron).
 
 ### Volume and disk growth
 
-Measured on 2026-12-17: about 21.7 rows per second with maker rows, about
-1.9 million rows per day. A development database with 336,000 trades used
-about 96 MB for `trades` with its indexes and about 200 MB in total, so plan
-for roughly 0.5 GB per day for `trades` and up to about 1 GB per day for the
-whole database, or 15 to 30 GB per month. Check the real size with:
+Measured on 2026-12-17: 3.27 million rows with maker rows on the full UTC
+day 2026-12-16, about 38 rows per second (a single sample on a Thursday
+morning had shown 21.7 per second; the volume varies with the time of day
+and the events of the day). A database with 6.65 million trades of two days
+used 1.8 GB for `trades` with its indexes and 2.8 GB in total, so plan for
+roughly 0.9 GB per day for `trades` and about 1.4 GB per day for the whole
+database, or about 40 GB per month. Check the real size with:
 
 ```sql
 SELECT pg_size_pretty(pg_database_size(current_database()));

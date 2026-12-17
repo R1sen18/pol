@@ -148,6 +148,11 @@ Observed on the live feed:
   `taker_only=false` (about 1.9 million rows per day), about 8.7 per second
   with `taker_only=true`. Median row value 4.80 USD. A 1000-row page is about
   790 KB raw and 94 KB gzip-compressed.
+- 2026-12-17 (backfill of 2 days, 16:27 to 17:22 UTC): 6,496,063 rows with
+  `taker_only=false` for the 48 hours before the start, 3,273,762 of them on
+  the full UTC day 2026-12-16 (about 38 rows per second). The single sample
+  above underestimates a full day; size disk and backfill time with about
+  3.3 million rows per day.
 
 ## Other Data API v2 routes used
 
