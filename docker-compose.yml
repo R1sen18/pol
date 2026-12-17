@@ -1,3 +1,13 @@
+# Common settings of every polscan process. Each process is one service below that
+# merges this block (`<<: *polscan`) and sets its own `command`. The merge is shallow: a
+# service that sets its own `environment` must repeat POLSCAN_DATABASE_URL.
+x-polscan: &polscan
+  build: .
+  image: polscan:latest
+  init: true
+  environment:
+    POLSCAN_DATABASE_URL: postgresql+psycopg://polscan:polscan@db:5432/polscan
+
 services:
   db:
     image: postgres:16
@@ -14,6 +24,26 @@ services:
       interval: 2s
       timeout: 5s
       retries: 30
+
+  # Applies the database migrations once and exits.
+  migrate:
+    <<: *polscan
+    command: ["db", "upgrade"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Live ingest loop.
+  ingest:
+    <<: *polscan
+    command: ["ingest", "run"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:

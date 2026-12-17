@@ -1,0 +1,20 @@
+# The image needs pyproject.toml, uv.lock, alembic.ini, migrations/ and src/.
+# Never exclude those: `polscan db upgrade` reads alembic.ini and migrations/ from /app.
+.git
+.gitignore
+.dockerignore
+.venv
+.env
+.pytest_cache
+.ruff_cache
+**/__pycache__
+**/*.py[cod]
+*.egg-info
+build
+dist
+tests
+docs
+scripts
+Dockerfile
+docker-compose.yml
+CLAUDE.md

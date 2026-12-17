@@ -709,16 +709,16 @@ git add -A && git commit -m "Add resumable feed walker, live ingest loop and bac
 - Produces: Compose services `migrate` (runs `polscan db upgrade` once, depends on healthy `db`) and `ingest` (runs `polscan ingest run`, `restart: unless-stopped`, depends on `migrate` completing). Plans 2 and 3 add the services `enrich`, `detect` and `web` to the same file.
 - Constraint from Task 2: `polscan db upgrade` finds `alembic.ini` two directories above `src/polscan/cli.py`, and the wheel contains neither `alembic.ini` nor `migrations/`. The image must therefore hold the whole source tree (`alembic.ini`, `migrations/`, `src/`) in `/app` and keep the default editable project install of `uv sync` (no `--no-editable`, and no `.dockerignore` entry for those paths).
 
-- [ ] **Step 1: Write `Dockerfile`** (python 3.12 slim base, install with `uv sync --frozen --no-dev`, non-root user, entrypoint `polscan`) **and add the two services**, each with `POLSCAN_DATABASE_URL` pointing at the `db` service.
+- [x] **Step 1: Write `Dockerfile`** (python 3.12 slim base, install with `uv sync --frozen --no-dev`, non-root user, entrypoint `polscan`) **and add the two services**, each with `POLSCAN_DATABASE_URL` pointing at the `db` service.
 
-- [ ] **Step 2: Write `README.md`**: what the tool does and the review-only disclaimer from spec section 1; quick start (`docker compose up -d`, `docker compose run --rm ingest ingest backfill --days 7`); development setup (`make db`, `make check`); settings table from Task 1; expected disk growth (about 1.9 million rows per day as measured on 2026-12-17); how to repair a gap (`polscan ingest backfill --days 1`).
+- [x] **Step 2: Write `README.md`**: what the tool does and the review-only disclaimer from spec section 1; quick start (`docker compose up -d`, `docker compose run --rm ingest ingest backfill --days 7`); development setup (`make db`, `make check`); settings table from Task 1; expected disk growth (about 1.9 million rows per day as measured on 2026-12-17); how to repair a gap (`polscan ingest backfill --days 1`).
 
-- [ ] **Step 3: Verify**
+- [x] **Step 3: Verify**
 
 Run: `docker compose config --quiet && docker compose build ingest`
 Expected: exit code 0. If no Docker daemon is reachable, run only `docker compose config --quiet` and state in the task report that the image build was not verified.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add -A && git commit -m "Add container image, compose services and README"
