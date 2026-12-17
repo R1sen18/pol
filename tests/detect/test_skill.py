@@ -179,6 +179,35 @@ def test_wallet_that_stops_qualifying_loses_its_unreviewed_signal(conn):
     ]
 
 
+def test_reviewed_signal_below_the_position_minimum_keeps_true_features(conn):
+    w = winner(conn, 25, first_event=4500)
+    run_skill(conn, CFG, NOW)
+    conn.execute(text("UPDATE signals SET status = 'watching'"))
+    stricter = DetectSettings(_env_file=None, skill_min_positions=30)
+    result = run_skill(conn, stricter, NOW + HOUR)
+    assert (result.candidates, result.signals) == (1, SignalCounts(updated=1))
+    assert one(conn, "SELECT wallet_id, score, severity FROM signals") == (w, 0, "low")
+    f, reasons = one(conn, "SELECT features, reasons FROM signals")
+    # the 25 positions are still reported: expected = 25 * 0.2, z = 20 / sqrt(4), profit 25 * 400
+    assert (f["positions"], f["wins"], f["profit"]) == (25, 25, "10000")
+    assert (f["expected_wins"], f["z"]) == (pytest.approx(5.0), pytest.approx(10.0))
+    assert reasons[0].startswith("25 of 25 resolved positions")
+
+
+def test_largest_buy_cash_is_counted_also_when_it_lost(conn):
+    # both outcomes of one market held: the larger buy_cash side counts, whatever its result
+    w = winner(conn, 24, first_event=4600)
+    market_id = add_market(conn, event_id=4700)
+    for cash, final in [("300", "0"), ("100", "1")]:
+        token_id = add_token(conn, market_id, resolved=True, final_price=Decimal(final))
+        add_wallet_token_stats(conn, w, token_id, buy_cash=Decimal(cash), buy_shares=Decimal("500"))
+    run_skill(conn, CFG, NOW)
+    f = one(conn, "SELECT features FROM signals")[0]
+    # 24 wins at 0.2 and one loss at 300 / 500 = 0.6: expected 5.4, profit 24 * 400 - 300
+    assert (f["positions"], f["wins"], f["profit"]) == (25, 24, "9300")
+    assert f["expected_wins"] == pytest.approx(5.4)
+
+
 def test_signal_of_wallet_without_any_position_is_passed_with_score_zero(conn):
     gone, kept = add_wallet(conn), add_wallet(conn)
     add_signal(conn, gone, detector="skill", dedup_key=str(gone), score=80, severity="high")

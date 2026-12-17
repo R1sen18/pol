@@ -275,8 +275,8 @@ average buy price of each: `expected = sum(p)`, `variance = sum(p * (1 - p))`,
 `z = (wins - expected) / sqrt(variance)`. Events are Gamma event ids; a market
 without one counts as its own event. Signal when positions are at least
 20, `z >= 3.0` and profit (`net_shares * final_price - (buy_cash -
-sell_cash)`, summed) is at least 5000. Score: `50 + 10 * (z - 3)`, clamped to
-0..100.
+sell_cash)`, summed over the kept positions) is at least 5000. Score: `50 +
+10 * (z - 3)`, where 3 is the `z` threshold setting, clamped to 0..100.
 
 Wash and self trading (`detector = wash_self` and `wash_pair`, one signal per
 pair and day), from `pair_daily` summed over markets for a completed UTC day:
@@ -358,6 +358,20 @@ lists page by keyset, 50 rows.
   sells. Example: one order that takes 20 or more resting orders of a single
   maker in a thin market, when neither wallet has other sizeable fills that
   day. Check the direction of the trades on the signal page.
+- The `skill` statistic leans toward false positives in four ways. (a) A
+  position sold completely before resolution is not counted, so a wallet that
+  sells its losers and holds its winners looks better than it is: 20 held
+  winners bought at 0.50 give z = 4.5 and score 65, whatever was lost on
+  positions closed earlier. (b) The position of an event is chosen by total
+  buy cash, which includes purchases made after the price moved: a wallet that
+  holds several outcomes of an event and adds to the leading one is counted
+  with the winner. (c) Profit is summed over the kept positions only, not over
+  the other tokens of the same events, so a hedged wallet's profit is
+  overstated. (d) z assumes a normal distribution. When nearly all positions
+  were bought close to 1.00 the variance is tiny and one long shot is enough:
+  19 wins at 0.999 plus one win at 0.05 give z = 3.8 for an outcome with
+  probability 0.05. The reasons show wins, positions and expected wins, so a
+  reviewer can recognize these patterns.
 - The API is public but governed by Polymarket's terms of service. This tool
   only reads; the owner is responsible for how the results are used.
 

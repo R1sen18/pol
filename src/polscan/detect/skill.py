@@ -67,9 +67,7 @@ def _measure(positions: Sequence[SkillPosition]) -> _Measure:
     )
 
 
-def score_skill(positions: Sequence[SkillPosition], cfg: DetectSettings) -> SkillScore | None:
-    """The wallet's score, or `None` when a threshold is not met or the variance is not positive."""
-    m = _measure(positions)
+def _score(m: _Measure, cfg: DetectSettings) -> SkillScore | None:
     if m.positions < cfg.skill_min_positions:
         return None
     z = m.z
@@ -88,10 +86,17 @@ def score_skill(positions: Sequence[SkillPosition], cfg: DetectSettings) -> Skil
     )
 
 
+def score_skill(positions: Sequence[SkillPosition], cfg: DetectSettings) -> SkillScore | None:
+    """The wallet's score, or `None` when a threshold is not met or the variance is not positive."""
+    return _score(_measure(positions), cfg)
+
+
 # One position per wallet and event (a market without a Gamma event is its own event), the one
 # with the largest buy_cash; ties go to the lowest token id so repeated runs pick the same row.
-# Only wallets with at least :min_positions positions are returned.
-_POSITIONS_SQL = text(
+# The positions are summed in the database, the same sums as `_measure`, so that one row per
+# wallet is read instead of one per position. Returned are wallets with at least :min_positions
+# positions and wallets that already have a signal, whatever their number of positions.
+_MEASURES_SQL = text(
     """
     WITH pos AS (
         SELECT DISTINCT ON (s.wallet_id, coalesce(m.event_id, -m.id))
@@ -108,13 +113,17 @@ _POSITIONS_SQL = text(
           AND s.buy_shares - s.sell_shares > 0
           AND s.buy_cash >= :min_cash
         ORDER BY s.wallet_id, coalesce(m.event_id, -m.id), s.buy_cash DESC, s.token_id
-    ),
-    counted AS (
-        SELECT pos.*, count(*) OVER (PARTITION BY wallet_id) AS n FROM pos
     )
-    SELECT wallet_id, price, won, profit
-    FROM counted
-    WHERE n >= :min_positions
+    SELECT wallet_id,
+           count(*) AS positions,
+           count(*) FILTER (WHERE won) AS wins,
+           sum(price) AS expected,
+           sum(price * (1 - price)) AS variance,
+           sum(profit) AS profit
+    FROM pos
+    GROUP BY wallet_id
+    HAVING count(*) >= :min_positions
+        OR wallet_id IN (SELECT wallet_id FROM signals WHERE detector = :detector)
     ORDER BY wallet_id
     """
 )
@@ -148,25 +157,28 @@ def _reasons(m: _Measure) -> list[str]:
 def run_skill(conn: Connection, cfg: DetectSettings, now: datetime) -> DetectorResult:
     """Score every wallet with enough resolved positions; earlier signals that no longer
     qualify are passed again with score 0 so the store removes or downgrades them."""
-    by_wallet: dict[int, list[SkillPosition]] = {}
     rows = conn.execute(
-        _POSITIONS_SQL,
-        {"min_cash": cfg.skill_min_position_cash, "min_positions": cfg.skill_min_positions},
+        _MEASURES_SQL,
+        {
+            "min_cash": cfg.skill_min_position_cash,
+            "min_positions": cfg.skill_min_positions,
+            "detector": DETECTOR,
+        },
     )
-    for r in rows:
-        by_wallet.setdefault(r.wallet_id, []).append(SkillPosition(r.price, r.won, r.profit))
+    by_wallet = {
+        r.wallet_id: _Measure(r.positions, r.wins, r.expected, r.variance, r.profit) for r in rows
+    }
     signaled = set(conn.execute(_SIGNALED_SQL, {"detector": DETECTOR}).scalars())
 
     result = DetectorResult()
     signals: list[Signal] = []
     for wallet_id in sorted(by_wallet.keys() | signaled):
-        positions = by_wallet.get(wallet_id, [])
+        m = by_wallet.get(wallet_id) or _measure([])
         result.candidates += 1
         result.evaluated += 1
-        scored = score_skill(positions, cfg)
+        scored = _score(m, cfg)
         if scored is None and wallet_id not in signaled:
             continue
-        m = _measure(positions)
         signals.append(
             Signal(
                 detector=DETECTOR,
