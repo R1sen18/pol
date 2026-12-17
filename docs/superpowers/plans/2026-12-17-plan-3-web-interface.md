@@ -385,7 +385,7 @@ git add -A && git commit -m "Add trade explorer"
   5. Shorter text: `message = "Enter at least 3 characters."`.
 - Produces: `GET /search?q=`: `303` to `redirect` when set, else the result page.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_full_address_redirects_to_wallet(client, conn):
@@ -416,10 +416,10 @@ def test_no_results_page(client):
     assert "No results" in client.get("/search", params={"q": "zzzzzz"}).text
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_search.py -v`, expected FAIL)
-- [ ] **Step 3: Implement**
-- [ ] **Step 4: Verify** (`make check`, expected all pass)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_search.py -v`, expected FAIL)
+- [x] **Step 3: Implement**
+- [x] **Step 4: Verify** (`make check`, expected all pass)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add search for wallets and markets"

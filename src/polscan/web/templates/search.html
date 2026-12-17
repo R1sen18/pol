@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Search{% endblock %}
+{% block content %}
+<h1>Search</h1>
+{% if results.message %}
+<p class="empty">{{ results.message }}</p>
+{% elif not results.wallets and not results.markets %}
+<p class="empty">No results for "{{ q }}".</p>
+{% else %}
+{% if results.wallets %}
+<h2>Wallets</h2>
+<table>
+  <thead><tr><th>Address</th><th>Name</th><th>Pseudonym</th></tr></thead>
+  <tbody>
+  {% for w in results.wallets %}
+    <tr>
+      <td class="mono"><a href="/wallets/{{ w.address }}">{{ w.address }}</a></td>
+      <td>{{ w.name or "" }}</td>
+      <td>{{ w.pseudonym or "" }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if results.markets %}
+<h2>Markets</h2>
+<table>
+  <thead><tr><th>Title</th><th>Slug</th><th>Condition id</th></tr></thead>
+  <tbody>
+  {% for m in results.markets %}
+    <tr>
+      <td><a href="/markets/{{ m.condition_id }}">{{ m.title or m.condition_id }}</a></td>
+      <td>{{ m.slug or "" }}</td>
+      <td class="mono">{{ m.condition_id | short_addr }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endif %}
+{% endblock %}
