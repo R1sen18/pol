@@ -62,6 +62,9 @@ def _group(rows: Sequence[TradeRow], attr: str) -> dict[str, list[TradeRow]]:
     return groups
 
 
+# Names and market texts: a batch whose newest row is older than the stored `last_trade_ts`
+# only fills a stored NULL; any other batch overwrites with its non-empty values. Walks commit
+# the newest page first, and a backfill runs behind the live loop, so the newest value stays.
 _UPSERT_WALLETS = text(
     """
     INSERT INTO wallets AS w (address, name, pseudonym, first_trade_ts, last_trade_ts)
@@ -71,8 +74,11 @@ _UPSERT_WALLETS = text(
     ) AS u(address, name, pseudonym, first_trade_ts, last_trade_ts)
     ORDER BY address
     ON CONFLICT ON CONSTRAINT uq_wallets_address DO UPDATE SET
-        name = coalesce(EXCLUDED.name, w.name),
-        pseudonym = coalesce(EXCLUDED.pseudonym, w.pseudonym),
+        name = CASE WHEN EXCLUDED.last_trade_ts < w.last_trade_ts
+            THEN coalesce(w.name, EXCLUDED.name) ELSE coalesce(EXCLUDED.name, w.name) END,
+        pseudonym = CASE WHEN EXCLUDED.last_trade_ts < w.last_trade_ts
+            THEN coalesce(w.pseudonym, EXCLUDED.pseudonym)
+            ELSE coalesce(EXCLUDED.pseudonym, w.pseudonym) END,
         first_trade_ts = least(w.first_trade_ts, EXCLUDED.first_trade_ts),
         last_trade_ts = greatest(w.last_trade_ts, EXCLUDED.last_trade_ts)
     RETURNING address, id
@@ -103,9 +109,13 @@ _UPSERT_MARKETS = text(
     ) AS u(condition_id, title, slug, event_slug, last_trade_ts)
     ORDER BY condition_id
     ON CONFLICT ON CONSTRAINT uq_markets_condition_id DO UPDATE SET
-        title = coalesce(EXCLUDED.title, m.title),
-        slug = coalesce(EXCLUDED.slug, m.slug),
-        event_slug = coalesce(EXCLUDED.event_slug, m.event_slug),
+        title = CASE WHEN EXCLUDED.last_trade_ts < m.last_trade_ts
+            THEN coalesce(m.title, EXCLUDED.title) ELSE coalesce(EXCLUDED.title, m.title) END,
+        slug = CASE WHEN EXCLUDED.last_trade_ts < m.last_trade_ts
+            THEN coalesce(m.slug, EXCLUDED.slug) ELSE coalesce(EXCLUDED.slug, m.slug) END,
+        event_slug = CASE WHEN EXCLUDED.last_trade_ts < m.last_trade_ts
+            THEN coalesce(m.event_slug, EXCLUDED.event_slug)
+            ELSE coalesce(EXCLUDED.event_slug, m.event_slug) END,
         last_trade_ts = greatest(m.last_trade_ts, EXCLUDED.last_trade_ts)
     RETURNING condition_id, id
     """
