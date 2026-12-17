@@ -328,7 +328,9 @@ def run_insider(
         )
         result.evaluated += 1
 
+    result.signals = upsert_signals(conn, out, now)
+    # Last, so that the wallet row locks it takes are held only until the commit that follows
+    # and not for the whole signal upsert (the ingest loop updates the same rows).
     if to_request:
         request_wallet_stats(conn, list(to_request), now)
-    result.signals = upsert_signals(conn, out, now)
     return result
