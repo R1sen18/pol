@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false}'>
+  <title>{% block title %}polscan{% endblock %} - polscan</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/vendor/htmx.min.js" defer></script>
+  <script src="/static/vendor/chart.umd.js" defer></script>
+  <script src="/static/charts.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <nav>
+      <a class="brand" href="/">polscan</a>
+      <a href="/">Dashboard</a>
+      <a href="/signals">Signals</a>
+      <a href="/trades">Trades</a>
+    </nav>
+    <form class="search" action="/search" method="get" role="search">
+      <input type="search" name="q" value="{{ q | default('', true) }}"
+             placeholder="Address, wallet name, market" aria-label="Search">
+      <button type="submit">Search</button>
+    </form>
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

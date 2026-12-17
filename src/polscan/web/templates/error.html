@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ status_code }}{% endblock %}
+{% block content %}
+<h1>{{ status_code }}</h1>
+{% if status_code == 404 %}
+<p class="empty">Not found.</p>
+{% elif detail %}
+<p class="empty">{{ detail }}</p>
+{% endif %}
+<p><a href="/">Back to the dashboard</a></p>
+{% endblock %}

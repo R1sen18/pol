@@ -5,11 +5,15 @@ description = "Polymarket trade scanner"
 requires-python = ">=3.12"
 dependencies = [
     "alembic",
+    "fastapi",
     "httpx",
+    "jinja2",
     "psycopg[binary]",
     "pydantic-settings",
+    "python-multipart",
     "sqlalchemy",
     "typer",
+    "uvicorn",
 ]
 
 [project.scripts]

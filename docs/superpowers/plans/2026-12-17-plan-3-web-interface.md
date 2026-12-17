@@ -53,7 +53,7 @@
 - Produces: `charts.js`: for every `<canvas data-chart="ID">` reads the JSON in `<script type="application/json" id="ID">` (`{"type", "labels", "datasets", "x_title", "y_title"}`) and renders a Chart.js chart with axis titles and, for more than one dataset, a legend.
 - Vendored files: take the minified HTMX 2.x build and the Chart.js 4.x UMD build from the packages' `dist` folders on `registry.npmjs.org` (`htmx.org`, `chart.js`); record exact versions and SHA-256 sums in `VERSIONS.md`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/web/test_app.py
@@ -94,10 +94,10 @@ def test_filters():
     assert ts(datetime(2026, 12, 17, 11, 4, 18, tzinfo=UTC)) == "2026-12-17 11:04"
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/web -v`, expected FAIL: package missing)
-- [ ] **Step 3: Implement the skeleton and vendor the two files**
-- [ ] **Step 4: Verify** (`make check`, expected all pass; `uv run polscan web --help` prints usage)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/web -v`, expected FAIL: package missing)
+- [x] **Step 3: Implement the skeleton and vendor the two files**
+- [x] **Step 4: Verify** (`make check`, expected all pass; `uv run polscan web --help` prints usage)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add web application skeleton with vendored HTMX and Chart.js"

@@ -22,3 +22,15 @@ def db_upgrade() -> None:
     from alembic.config import Config
 
     command.upgrade(Config(str(ALEMBIC_INI)), "head")
+
+
+@app.command("web")
+def web() -> None:
+    """Serve the web interface on POLSCAN_WEB_HOST:POLSCAN_WEB_PORT (default 127.0.0.1:8000)."""
+    import uvicorn
+
+    from polscan.config import get_settings
+    from polscan.web.app import create_app
+
+    settings = get_settings()
+    uvicorn.run(create_app(), host=settings.web_host, port=settings.web_port)

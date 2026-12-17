@@ -1,0 +1,69 @@
+/* polscan web interface. All styling lives here: templates carry no style attributes. */
+
+:root {
+  --fg: #1d232a;
+  --muted: #5f6b77;
+  --bg: #ffffff;
+  --panel: #f4f6f8;
+  --border: #d8dee4;
+  --accent: #1f5fbf;
+  --high: #b42318;
+  --medium: #b54708;
+  --low: #475467;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 14px;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 1rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar nav { display: flex; gap: 1rem; align-items: center; }
+.topbar .brand { font-weight: 700; color: var(--fg); }
+
+.search { display: flex; gap: 0.25rem; }
+.search input { width: 22rem; max-width: 50vw; padding: 0.3rem 0.5rem; }
+
+main { padding: 1rem; max-width: 1400px; margin: 0 auto; }
+
+h1 { font-size: 1.4rem; margin: 0.5rem 0 1rem; }
+h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
+
+.empty { color: var(--muted); }
+.disclaimer { color: var(--muted); font-style: italic; }
+
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--border); }
+th { background: var(--panel); font-weight: 600; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.severity-high { color: var(--high); font-weight: 600; }
+.severity-medium { color: var(--medium); font-weight: 600; }
+.severity-low { color: var(--low); }
+
+.filters { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: end; margin-bottom: 1rem; }
+.filters label { display: flex; flex-direction: column; gap: 0.15rem; color: var(--muted); }
+
+.chart { position: relative; height: 280px; margin: 0.5rem 0 1.5rem; }
+
+.htmx-indicator { opacity: 0; transition: opacity 200ms ease-in; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; }
