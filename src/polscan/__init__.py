@@ -1,0 +1,1 @@
+"""polscan: Polymarket trade scanner."""

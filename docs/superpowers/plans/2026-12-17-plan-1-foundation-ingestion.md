@@ -57,7 +57,7 @@
 - Produces: `polscan.cli.app` (Typer) registered as console script `polscan`, with empty sub-apps `ingest`, `db`.
 - Produces: `make check` runs ruff check, ruff format check and pytest; `make db` runs `scripts/dev_db.sh`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_config.py
@@ -80,26 +80,26 @@ def test_help_lists_groups():
     assert "ingest" in result.output and "db" in result.output
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `uv run pytest tests/test_config.py tests/test_cli.py -v`
 Expected: FAIL (package `polscan` does not exist).
 
-- [ ] **Step 3: Create the project**
+- [x] **Step 3: Create the project**
 
-`pyproject.toml`: `src` layout, `requires-python = ">=3.12"`, runtime dependencies httpx, sqlalchemy, alembic, psycopg[binary], pydantic-settings, typer; dev group pytest, ruff. Pytest config: `testpaths = ["tests"]`, markers `live` and `db`, `addopts = "-m 'not live'"`. Ruff: line length 100, rule sets E, F, I, UP, B. Pin dependency versions by committing `uv.lock`.
+`pyproject.toml`: `src` layout, `requires-python = ">=3.12"`, runtime dependencies httpx, sqlalchemy, alembic, psycopg[binary], pydantic-settings, typer; dev group pytest, ruff. Pytest config: `testpaths = ["tests"]`, markers `live` and `db`, `addopts = "-m 'not live'"`. Ruff: line length 100, rule sets E, F, I, UP, B. Ruff format excludes `*.md` (ruff 0.17 also formats code blocks in Markdown, which would rewrite the plans). Pin dependency versions by committing `uv.lock`.
 
-- [ ] **Step 4: Write `scripts/dev_db.sh` and `docker-compose.yml`**
+- [x] **Step 4: Write `scripts/dev_db.sh` and `docker-compose.yml`**
 
 `docker-compose.yml`: service `db` (`postgres:16`, user, password and database `polscan`, named volume, port `127.0.0.1:5432:5432`, healthcheck with `pg_isready`).
 `scripts/dev_db.sh` (idempotent, exit code 0 on success): if `docker compose` can reach a daemon, `docker compose up -d --wait db`; otherwise start the locally installed cluster (`service postgresql start`). In both cases ensure role `polscan` (password `polscan`, `CREATEDB`) and databases `polscan` and `polscan_test` owned by it exist, then print the two URLs.
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 Run: `make db && make check`
 Expected: both URLs printed; ruff clean; 3 tests pass.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add -A && git commit -m "Add project scaffold, settings and development database script"
