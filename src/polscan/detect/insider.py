@@ -1,0 +1,308 @@
+"""Insider-style position detector (spec section 7.3, `detector = insider`).
+
+One signal per wallet and token. Candidates come from `wallet_token_stats`;
+`score_insider` is a pure function of one position's inputs, `run_insider`
+selects the candidates, gathers their inputs and stores the signals.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from sqlalchemy import Connection, text
+
+from polscan.detect.config import DetectSettings
+from polscan.detect.signals import DetectorResult, Signal, round_half_up, upsert_signals
+
+DETECTOR = "insider"
+MAX_SCORE = 100
+
+# Provided by Task 3 as `polscan.enrich.wallets.STATS_MAX_AGE` and `request_wallet_stats`.
+# Task 3 is built in parallel and not on this branch; replace both with that import on merge.
+STATS_MAX_AGE = timedelta(hours=24)
+
+
+def request_wallet_stats(conn: Connection, wallet_ids: Sequence[int], now: datetime) -> None:
+    """Set `stats_requested_at = now` (stand-in for `polscan.enrich.wallets`, see above)."""
+    if wallet_ids:
+        conn.execute(
+            text("UPDATE wallets SET stats_requested_at = :now WHERE id = ANY(:ids)"),
+            {"now": now, "ids": list(wallet_ids)},
+        )
+
+
+@dataclass(frozen=True)
+class InsiderInput:
+    net_cash: Decimal
+    buy_cash: Decimal
+    buy_shares: Decimal
+    first_fill_ts: datetime
+    wallet_origin_ts: datetime
+    distinct_markets: int
+    resolved_at: datetime | None
+    buy_cash_24h: Decimal
+    buy_cash_72h: Decimal
+    deposits_before: Decimal
+    final_price: Decimal | None
+
+
+@dataclass(frozen=True)
+class InsiderScore:
+    score: int
+    outcome: str
+    points: dict[str, int]
+    reasons: list[str]
+
+
+def _outcome(final_price: Decimal | None) -> str:
+    if final_price is None:
+        return "open"
+    if final_price == 1:
+        return "won"
+    if final_price == 0:
+        return "lost"
+    return "split"
+
+
+def _age_text(age: timedelta) -> str:
+    hours = Decimal(age.total_seconds()) / 3600
+    if hours < 24:
+        return f"{hours:.1f} hours"
+    return f"{hours / 24:.1f} days"
+
+
+def score_insider(x: InsiderInput, cfg: DetectSettings) -> InsiderScore:
+    """Points per feature as in the table of spec 7.3; `lost` is scaled by the lost factor."""
+    points = dict.fromkeys(("fresh", "concentration", "longshot", "size", "timing", "funding"), 0)
+    reasons: list[str] = []
+
+    age = max(x.first_fill_ts - x.wallet_origin_ts, timedelta(0))
+    for days, pts in zip(cfg.insider_fresh_days, cfg.insider_fresh_points, strict=True):
+        if age <= timedelta(days=days):
+            points["fresh"] = pts
+            reasons.append(f"Wallet was {_age_text(age)} old at its first fill in this market")
+            break
+
+    for limit, pts in zip(
+        cfg.insider_concentration_markets, cfg.insider_concentration_points, strict=True
+    ):
+        if x.distinct_markets <= limit:
+            points["concentration"] = pts
+            reasons.append(f"Wallet has traded in {x.distinct_markets} distinct market(s)")
+            break
+
+    if x.buy_shares > 0:
+        price = x.buy_cash / x.buy_shares
+        for limit, pts in zip(
+            cfg.insider_longshot_prices, cfg.insider_longshot_points, strict=True
+        ):
+            if price <= limit:
+                points["longshot"] = pts
+                reasons.append(f"Bought at an average price of {price:.3f}")
+                break
+
+    for limit, pts in zip(cfg.insider_size_cash, cfg.insider_size_points, strict=True):
+        if x.net_cash >= limit:
+            points["size"] = pts
+            reasons.append(f"Net cash in this position is {x.net_cash:,.0f} USDC")
+            break
+
+    if x.resolved_at is not None and x.buy_cash > 0:
+        windows = zip(
+            cfg.insider_timing_hours,
+            (x.buy_cash_24h, x.buy_cash_72h),
+            cfg.insider_timing_points,
+            strict=True,
+        )
+        for hours, cash, pts in windows:
+            share = cash / x.buy_cash
+            if share >= cfg.insider_timing_share:
+                points["timing"] = pts
+                reasons.append(
+                    f"{share:.0%} of the buy cash was spent within {hours} hours before resolution"
+                )
+                break
+
+    if x.buy_cash > 0 and x.deposits_before >= cfg.insider_funding_share * x.buy_cash:
+        points["funding"] = cfg.insider_funding_points
+        reasons.append(
+            f"Deposits of {x.deposits_before:,.0f} USDC in the {cfg.insider_funding_hours} hours "
+            f"before the first fill ({x.deposits_before / x.buy_cash:.0%} of the buy cash)"
+        )
+
+    outcome = _outcome(x.final_price)
+    total = Decimal(sum(points.values()))
+    if outcome == "lost":
+        total *= cfg.insider_lost_factor
+    return InsiderScore(min(MAX_SCORE, round_half_up(total)), outcome, points, reasons)
+
+
+# Candidate keys. With `since`, only rows changed since then, through any of the three paths
+# (the row itself, its token's resolution, its wallet's statistics); each branch starts from
+# an indexed or small set and reaches wallet_token_stats by its primary key or token index.
+_CHANGED_SINCE = """
+changed AS (
+    SELECT wallet_id, token_id FROM wallet_token_stats WHERE updated_at >= :since
+    UNION
+    SELECT s.wallet_id, s.token_id
+    FROM tokens k JOIN wallet_token_stats s ON s.token_id = k.id
+    WHERE k.resolved_recorded_at >= :since
+    UNION
+    SELECT s.wallet_id, s.token_id
+    FROM wallets w JOIN wallet_token_stats s ON s.wallet_id = w.id
+    WHERE w.stats_fetched_at >= :since
+),
+cand AS (
+    SELECT c.wallet_id, c.token_id
+    FROM changed c
+    JOIN wallet_token_stats s ON s.wallet_id = c.wallet_id AND s.token_id = c.token_id
+    WHERE s.buy_cash - s.sell_cash >= :min_net
+    UNION
+    SELECT c.wallet_id, c.token_id
+    FROM changed c
+    JOIN signalled g ON g.wallet_id = c.wallet_id AND g.token_id = c.token_id
+)
+"""
+
+_ALL = """
+cand AS (
+    SELECT wallet_id, token_id FROM wallet_token_stats WHERE buy_cash - sell_cash >= :min_net
+    UNION
+    SELECT wallet_id, token_id FROM signalled
+)
+"""
+
+_SELECT = """
+WITH signalled AS (
+    SELECT CAST(split_part(dedup_key, ':', 1) AS bigint) AS wallet_id,
+           CAST(split_part(dedup_key, ':', 2) AS bigint) AS token_id
+    FROM signals WHERE detector = :detector
+),
+{cand}
+SELECT q.*,
+       COALESCE(q.join_date, q.first_trade_ts, q.first_fill_ts) AS wallet_origin_ts,
+       CASE WHEN q.resolved_at IS NULL THEN 0 ELSE (
+           SELECT COALESCE(sum(t.cash_usd), 0) FROM trades t
+           WHERE t.wallet_id = q.wallet_id AND t.token_id = q.token_id AND t.side = 1
+             AND t.ts >= q.resolved_at - :window_short AND t.ts <= q.resolved_at
+       ) END AS buy_cash_24h,
+       CASE WHEN q.resolved_at IS NULL THEN 0 ELSE (
+           SELECT COALESCE(sum(t.cash_usd), 0) FROM trades t
+           WHERE t.wallet_id = q.wallet_id AND t.token_id = q.token_id AND t.side = 1
+             AND t.ts >= q.resolved_at - :window_long AND t.ts <= q.resolved_at
+       ) END AS buy_cash_72h,
+       (
+           SELECT COALESCE(sum(d.usdc), 0) FROM wallet_deposits d
+           WHERE d.wallet_id = q.wallet_id
+             AND d.ts >= q.first_fill_ts - :funding_window AND d.ts <= q.first_fill_ts
+       ) AS deposits_before
+FROM (
+    SELECT s.wallet_id, s.token_id, k.market_id,
+           s.buy_cash, s.buy_shares, s.buy_cash - s.sell_cash AS net_cash,
+           COALESCE(s.first_ts, s.last_ts, s.updated_at) AS first_fill_ts,
+           w.join_date, w.first_trade_ts, w.stats_fetched_at, w.stats_requested_at,
+           COALESCE(w.distinct_markets, (
+               SELECT CAST(count(DISTINCT k2.market_id) AS integer)
+               FROM wallet_token_stats s2 JOIN tokens k2 ON k2.id = s2.token_id
+               WHERE s2.wallet_id = s.wallet_id
+           )) AS distinct_markets,
+           m.resolved_at, k.final_price
+    FROM cand c
+    JOIN wallet_token_stats s ON s.wallet_id = c.wallet_id AND s.token_id = c.token_id
+    JOIN wallets w ON w.id = s.wallet_id
+    JOIN tokens k ON k.id = s.token_id
+    JOIN markets m ON m.id = k.market_id
+) q
+ORDER BY q.wallet_id, q.token_id
+"""
+
+
+def _json(value):
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
+
+
+def _stats_fresh(fetched_at: datetime | None, now: datetime) -> bool:
+    return fetched_at is not None and fetched_at >= now - STATS_MAX_AGE
+
+
+def _request_pending(r) -> bool:
+    return r.stats_requested_at is not None and (
+        r.stats_fetched_at is None or r.stats_fetched_at < r.stats_requested_at
+    )
+
+
+def run_insider(
+    conn: Connection, cfg: DetectSettings, now: datetime, since: datetime | None
+) -> DetectorResult:
+    """Evaluate the changed candidates and store their signals."""
+    short_hours, long_hours = cfg.insider_timing_hours
+    sql = _SELECT.format(cand=_ALL if since is None else _CHANGED_SINCE)
+    params = {
+        "detector": DETECTOR,
+        "min_net": cfg.insider_min_net_cash,
+        "window_short": timedelta(hours=short_hours),
+        "window_long": timedelta(hours=long_hours),
+        "funding_window": timedelta(hours=cfg.insider_funding_hours),
+    }
+    if since is not None:
+        params["since"] = since
+    rows = conn.execute(text(sql), params).all()
+
+    result = DetectorResult(candidates=len(rows))
+    to_request: list[int] = []
+    out: list[Signal] = []
+    for r in rows:
+        below_min = r.net_cash < cfg.insider_min_net_cash
+        if not below_min and not _stats_fresh(r.stats_fetched_at, now):
+            result.waiting += 1
+            if not _request_pending(r) and r.wallet_id not in to_request:
+                to_request.append(r.wallet_id)
+            continue
+        x = InsiderInput(
+            net_cash=r.net_cash,
+            buy_cash=r.buy_cash,
+            buy_shares=r.buy_shares,
+            first_fill_ts=r.first_fill_ts,
+            wallet_origin_ts=r.wallet_origin_ts,
+            distinct_markets=r.distinct_markets,
+            resolved_at=r.resolved_at,
+            buy_cash_24h=r.buy_cash_24h,
+            buy_cash_72h=r.buy_cash_72h,
+            deposits_before=r.deposits_before,
+            final_price=r.final_price,
+        )
+        s = score_insider(x, cfg)
+        score, reasons = s.score, s.reasons
+        if below_min:
+            # The position was sold down: score 0 removes an unreviewed signal, downgrades a
+            # reviewed one.
+            score = 0
+            reasons = [
+                f"Net cash in this position is {r.net_cash:,.0f} USDC, below the minimum of "
+                f"{cfg.insider_min_net_cash:,.0f} USDC"
+            ]
+        features = {name: _json(getattr(x, name)) for name in x.__dataclass_fields__}
+        features["points"] = s.points
+        out.append(
+            Signal(
+                detector=DETECTOR,
+                dedup_key=f"{r.wallet_id}:{r.token_id}",
+                wallet_id=r.wallet_id,
+                score=score,
+                features=features,
+                reasons=reasons,
+                market_id=r.market_id,
+                token_id=r.token_id,
+                outcome=s.outcome,
+            )
+        )
+        result.evaluated += 1
+
+    request_wallet_stats(conn, to_request, now)
+    result.signals = upsert_signals(conn, out, now)
+    return result

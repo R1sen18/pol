@@ -356,10 +356,11 @@ git add -A && git commit -m "Add detector settings and signal store"
 - Candidates: `wallet_token_stats` rows that either have `buy_cash - sell_cash >= insider_min_net_cash` or already have an `insider` signal, and for which `since` is `None`, or `updated_at >= since` (change time, so rows written by a backfill or after downtime qualify too), or the token's `resolved_recorded_at >= since`, or the wallet's `stats_fetched_at >= since`.
 - A candidate below `insider_min_net_cash` (the position was sold down) is passed to `upsert_signals` with score 0, which removes or downgrades its signal.
 - A candidate whose wallet has `stats_fetched_at IS NULL` or older than `now - STATS_MAX_AGE` is counted in `waiting`, passed to `request_wallet_stats`, and not evaluated.
+  A wallet whose request is still pending (`stats_requested_at` set and newer than `stats_fetched_at`) is not requested again, so a wallet that keeps trading does not move to the back of the enrichment queue on every run. A candidate below `insider_min_net_cash` needs no fresh stats: it is scored 0 at once.
 - Inputs: `wallet_origin_ts` is `join_date`, else `first_trade_ts`; `distinct_markets` is the wallet's value, else the count of distinct markets in its `wallet_token_stats`; `buy_cash_24h` and `buy_cash_72h` are sums of `cash_usd` of the wallet's buys of this token in `trades` within the 24 and 72 hours up to `resolved_at`; `deposits_before` is the sum of `wallet_deposits.usdc` in the `insider_funding_hours` before `first_ts`.
 - Signal: `detector="insider"`, `dedup_key=f"{wallet_id}:{token_id}"`, `market_id` and `token_id` set, `features` holds every input (decimals as strings, datetimes ISO) plus `points`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/detect/test_insider_score.py     (CFG = DetectSettings(_env_file=None))
@@ -427,10 +428,10 @@ def test_since_limits_candidates_to_changed_rows(conn): ...       # updated_at, 
 def test_second_run_changes_nothing(conn): ...                    # created 0, updated 1, same score
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/detect/test_insider_score.py tests/detect/test_insider_run.py -v`, expected FAIL)
-- [ ] **Step 3: Implement `insider.py`**
-- [ ] **Step 4: Verify** (`make check`, expected all pass)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/detect/test_insider_score.py tests/detect/test_insider_run.py -v`, expected FAIL)
+- [x] **Step 3: Implement `insider.py`**
+- [x] **Step 4: Verify** (`make check`, expected all pass)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add insider-style position detector"
