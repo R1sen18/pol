@@ -5,7 +5,6 @@ One signal per wallet and token. Candidates come from `wallet_token_stats`;
 selects the candidates, gathers their inputs and stores the signals.
 """
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -14,6 +13,7 @@ from sqlalchemy import Connection, text
 
 from polscan.detect.config import DetectSettings
 from polscan.detect.signals import DetectorResult, Signal, round_half_up, upsert_signals
+from polscan.enrich.wallets import STATS_MAX_AGE, request_wallet_stats
 
 DETECTOR = "insider"
 MAX_SCORE = 100
@@ -23,26 +23,6 @@ MAX_SCORE = 100
 # visible. The statistics branch of the candidate query looks back this much further; a
 # candidate evaluated twice gets the same result.
 STATS_COMMIT_LAG = timedelta(minutes=15)
-
-# Provided by Task 3 as `polscan.enrich.wallets.STATS_MAX_AGE` and `request_wallet_stats`.
-# Task 3 is built in parallel and not on this branch; replace both with that import on merge.
-STATS_MAX_AGE = timedelta(hours=24)
-
-
-def request_wallet_stats(conn: Connection, wallet_ids: Sequence[int], now: datetime) -> None:
-    """Set `stats_requested_at = now` for the wallets without a pending request.
-
-    Stand-in for `polscan.enrich.wallets`, see above. A pending request keeps its time, so a
-    wallet that is a candidate on every run keeps its place in the enrichment queue.
-    """
-    if wallet_ids:
-        conn.execute(
-            text(
-                "UPDATE wallets SET stats_requested_at = :now WHERE id = ANY(:ids) "
-                "AND (stats_requested_at IS NULL OR stats_fetched_at >= stats_requested_at)"
-            ),
-            {"now": now, "ids": list(wallet_ids)},
-        )
 
 
 @dataclass(frozen=True)
