@@ -1,0 +1,13 @@
+<form class="review filters" method="post" action="/signals/{{ s.id }}/review"
+      hx-post="/signals/{{ s.id }}/review" hx-target="this" hx-swap="outerHTML">
+  <label>Status
+    <select name="status">
+      {% for v in statuses %}<option value="{{ v }}"{% if s.status == v %} selected{% endif %}>{{ v }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Note
+    <textarea name="note" rows="3" cols="60" maxlength="{{ note_max }}">{{ s.note or "" }}</textarea>
+  </label>
+  <button type="submit">Save</button>
+  {% if saved %}<span class="saved">Saved.</span>{% endif %}
+</form>

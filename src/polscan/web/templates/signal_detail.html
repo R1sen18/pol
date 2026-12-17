@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Signal {{ s.id }}{% endblock %}
+{% block content %}
+<h1>Signal {{ s.id }}: {{ s.detector_label }}</h1>
+<p class="disclaimer">Signals are statistical indicators for manual review, not evidence of wrongdoing.</p>
+<table class="facts">
+  <tbody>
+    <tr><th>Score</th><td class="severity-{{ s.severity }}">{{ s.score }} ({{ s.severity }})</td></tr>
+    <tr><th>Status</th><td>{{ s.status }}</td></tr>
+    <tr>
+      <th>Wallet</th>
+      <td>
+        <a class="mono" href="/wallets/{{ s.wallet_address }}">{{ s.wallet_address }}</a>
+        {% if s.wallet_name %}({{ s.wallet_name }}){% endif %}
+      </td>
+    </tr>
+    {% if s.related_wallet_address and s.related_wallet_address != s.wallet_address %}
+    <tr>
+      <th>Related wallet</th>
+      <td><a class="mono" href="/wallets/{{ s.related_wallet_address }}">{{ s.related_wallet_address }}</a></td>
+    </tr>
+    {% endif %}
+    {% if s.market_condition_id %}
+    <tr>
+      <th>Market</th>
+      <td><a href="/markets/{{ s.market_condition_id }}">{{ s.market_title or s.market_condition_id }}</a></td>
+    </tr>
+    {% endif %}
+    {% if s.token_outcome %}<tr><th>Token outcome</th><td>{{ s.token_outcome }}</td></tr>{% endif %}
+    {% if s.window_day %}<tr><th>Day</th><td>{{ s.window_day }}</td></tr>{% endif %}
+    <tr><th>Outcome</th><td>{{ s.outcome or "n/a" }}</td></tr>
+    <tr><th>Created</th><td>{{ s.created_at | ts }}</td></tr>
+    <tr><th>Last evaluated</th><td>{{ s.updated_at | ts }}</td></tr>
+  </tbody>
+</table>
+
+<h2>Reasons</h2>
+{% if s.reasons %}
+<ul>
+  {% for reason in s.reasons %}<li>{{ reason }}</li>{% endfor %}
+</ul>
+{% else %}
+<p class="empty">No reasons recorded.</p>
+{% endif %}
+
+<h2>Features</h2>
+{% if features %}
+<table class="facts">
+  <tbody>
+    {% for name, value in features %}
+    <tr><th class="mono">{{ name }}</th><td class="mono">{{ value }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No features recorded.</p>
+{% endif %}
+
+<h2>Review</h2>
+{% include "partials/review_form.html" %}
+
+<h2>Trades behind this signal</h2>
+{% include "partials/trade_table.html" %}
+{% endblock %}

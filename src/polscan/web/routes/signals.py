@@ -1,23 +1,29 @@
-"""Signal pages: the filtered list."""
+"""Signal pages: the filtered list, one signal, and its review."""
 
 from dataclasses import asdict
 from datetime import date
 from typing import Annotated, Literal
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Form, HTTPException, Query, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, model_validator
 
 from polscan.web.app import templates
 from polscan.web.deps import Conn
-from polscan.web.paging import decode_cursor
+from polscan.web.paging import BIGINT_MAX, decode_cursor
 from polscan.web.queries.signals import (
     DETECTOR_LABELS,
+    NOTE_MAX,
     OUTCOMES,
     SEVERITIES,
     STATUSES,
     SignalFilter,
+    feature_rows,
+    get_signal,
     list_signals,
+    set_review,
+    signal_trades,
 )
 
 router = APIRouter()
@@ -66,3 +72,53 @@ def signal_list(request: Request, conn: Conn, q: Annotated[SignalQuery, Query()]
     if request.headers.get("hx-request") == "true":
         return templates.TemplateResponse(request, "partials/signal_table.html", context)
     return templates.TemplateResponse(request, "signals.html", context)
+
+
+Status = Literal["new", "watching", "dismissed", "escalated"]
+
+
+def _signal_id(raw: str) -> int:
+    """The id in a signal URL; 404 for anything that cannot be a signal id."""
+    if not raw.isascii() or not raw.isdigit() or not 0 < int(raw) <= BIGINT_MAX:
+        raise HTTPException(status_code=404)
+    return int(raw)
+
+
+def _found(conn, signal_id: int):
+    s = get_signal(conn, signal_id)
+    if s is None:
+        # Also when the detector deleted an unreviewed signal a moment ago.
+        raise HTTPException(status_code=404)
+    return s
+
+
+def _review_context(s, saved: bool = False) -> dict:
+    return {"s": s, "statuses": STATUSES, "note_max": NOTE_MAX, "saved": saved}
+
+
+@router.get("/signals/{signal_id}")
+def signal_detail(request: Request, conn: Conn, signal_id: str):
+    s = _found(conn, _signal_id(signal_id))
+    context = {
+        **_review_context(s),
+        "features": feature_rows(s.features),
+        "trades": signal_trades(conn, s),
+    }
+    return templates.TemplateResponse(request, "signal_detail.html", context)
+
+
+@router.post("/signals/{signal_id}/review")
+def signal_review(
+    request: Request,
+    conn: Conn,
+    signal_id: str,
+    status: Annotated[Status, Form()],
+    note: Annotated[str, Form()] = "",
+):
+    sid = _signal_id(signal_id)
+    if not set_review(conn, sid, status, note):
+        raise HTTPException(status_code=404)
+    if request.headers.get("hx-request") == "true":
+        context = _review_context(_found(conn, sid), saved=True)
+        return templates.TemplateResponse(request, "partials/review_form.html", context)
+    return RedirectResponse(f"/signals/{sid}", status_code=303)

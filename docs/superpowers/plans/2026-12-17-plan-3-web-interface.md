@@ -181,13 +181,13 @@ git add -A && git commit -m "Add signal list with filters and keyset paging"
 - Test: `tests/web/test_signal_detail.py`
 
 **Interfaces:**
-- Produces: `get_signal(conn, signal_id: int) -> SignalDetail | None` (`SignalRow` fields plus `features: dict`, `note: str | None`, `window_day`, `token_outcome`).
+- Produces: `get_signal(conn, signal_id: int) -> SignalDetail | None` (`SignalRow` fields plus `features: dict`, `note: str | None`, `window_day`, `token_outcome`; it also carries the row ids `wallet_id`, `related_wallet_id`, `market_id`, `token_id` that `signal_trades` needs). `TradeView` lives in `polscan.web.queries.signals`.
 - Produces: `@dataclass class TradeView` with `ts`, `tx_hash: str` (hex with `0x`), `wallet_address`, `market_condition_id`, `market_title`, `outcome`, `side: str`, `price`, `size`, `cash_usd`; `signal_trades(conn, s: SignalDetail, limit: int = 200) -> list[TradeView]`: for `insider` the wallet's trades in the signal's token, newest first; for `wash_self` and `wash_pair` the trades of both wallets in the signal's market on `window_day`; for `skill` an empty list.
 - Produces: `set_review(conn, signal_id: int, status: str, note: str) -> bool` (false when the id does not exist; an empty note is stored as `NULL`; `note` is cut at 2000 characters).
 - Produces: `GET /signals/{id}`; `POST /signals/{id}/review` with form fields `status` (one of the four values, else `422`) and `note`. With `HX-Request` it returns the review partial, otherwise `303` to the detail page.
 - Produces: `templates/partials/trade_table.html`, reused by Tasks 4, 5 and 6; each row links the transaction to `https://polygonscan.com/tx/<hash>`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_detail_shows_features_reasons_and_trades(client, conn):
@@ -217,10 +217,10 @@ def test_note_is_escaped(client, conn): ...        # note "<img src=x onerror=1>
 def test_wash_pair_detail_lists_trades_of_both_wallets_on_that_day_only(client, conn): ...
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_signal_detail.py -v`, expected FAIL)
-- [ ] **Step 3: Implement.** The origin check is an application middleware, so it covers every `POST` route.
-- [ ] **Step 4: Verify** (`make check`, expected all pass)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_signal_detail.py -v`, expected FAIL)
+- [x] **Step 3: Implement.** The origin check is an application middleware, so it covers every `POST` route.
+- [x] **Step 4: Verify** (`make check`, expected all pass)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add signal detail page and review form"

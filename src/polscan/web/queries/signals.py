@@ -1,14 +1,16 @@
 """Signal queries: the filtered list, one signal with its trades, and the review."""
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from typing import Literal
 
 from fastapi import HTTPException
 from sqlalchemy import Connection, and_, exists, select, tuple_
 from sqlalchemy.orm import aliased
 
-from polscan.schema import market_tags, markets, signals, tags, wallets
+from polscan.schema import market_tags, markets, signals, tags, tokens, trades, wallets
 from polscan.web.paging import PAGE_SIZE, Page, encode_cursor
 
 DETECTOR_LABELS = {
@@ -169,3 +171,161 @@ def list_signals(
         first = last.score if f.sort == "score" else last.created_at.isoformat()
         next_cursor = encode_cursor([first, last.id])
     return Page(rows=rows, next_cursor=next_cursor)
+
+
+NOTE_MAX = 2000
+
+
+@dataclass
+class SignalDetail(SignalRow):
+    features: dict
+    note: str | None
+    window_day: date | None
+    token_outcome: str | None
+    # Row ids for `signal_trades`; not shown.
+    wallet_id: int
+    related_wallet_id: int | None
+    market_id: int | None
+    token_id: int | None
+
+
+@dataclass
+class TradeView:
+    """One trade as the trade tables show it (`templates/partials/trade_table.html`)."""
+
+    ts: datetime
+    tx_hash: str
+    wallet_address: str
+    market_condition_id: str
+    market_title: str | None
+    outcome: str | None
+    side: str
+    price: Decimal
+    size: Decimal
+    cash_usd: Decimal
+
+
+def get_signal(conn: Connection, signal_id: int) -> SignalDetail | None:
+    """One signal with its features, note and token outcome; `None` if the id does not exist."""
+    stmt = (
+        select(
+            *_COLUMNS,
+            signals.c.features,
+            signals.c.note,
+            signals.c.window_day,
+            tokens.c.outcome.label("token_outcome"),
+            signals.c.wallet_id,
+            signals.c.related_wallet_id,
+            signals.c.market_id,
+            signals.c.token_id,
+        )
+        .select_from(_FROM.outerjoin(tokens, tokens.c.id == signals.c.token_id))
+        .where(signals.c.id == signal_id)
+    )
+    r = conn.execute(stmt).first()
+    if r is None:
+        return None
+    values = dict(r._mapping)
+    values["reasons"] = _reasons(values["reasons"])
+    if not isinstance(values["features"], dict):
+        values["features"] = {"value": values["features"]}
+    return SignalDetail(**{k: values[k] for k in SignalDetail.__dataclass_fields__})
+
+
+def feature_rows(features: dict) -> list[tuple[str, str]]:
+    """`features` as (name, text) pairs; nested objects become dotted names (`points.fresh`).
+
+    Detectors store JSON only; keys this interface does not know are shown the same way.
+    """
+    out: list[tuple[str, str]] = []
+
+    def walk(prefix: str, value: object) -> None:
+        if isinstance(value, dict) and value:
+            for key, inner in value.items():
+                walk(f"{prefix}.{key}" if prefix else str(key), inner)
+        elif value is None:
+            out.append((prefix, "n/a"))
+        elif isinstance(value, str):
+            out.append((prefix, value))
+        else:
+            out.append((prefix, json.dumps(value)))
+
+    walk("", features)
+    return out
+
+
+def _trade_views(conn: Connection, conditions: list, limit: int) -> list[TradeView]:
+    stmt = (
+        select(
+            trades.c.ts,
+            trades.c.tx_hash,
+            wallets.c.address.label("wallet_address"),
+            markets.c.condition_id.label("market_condition_id"),
+            markets.c.title.label("market_title"),
+            tokens.c.outcome,
+            trades.c.side,
+            trades.c.price,
+            trades.c.size,
+            trades.c.cash_usd,
+        )
+        .select_from(
+            trades.join(wallets, wallets.c.id == trades.c.wallet_id)
+            .join(tokens, tokens.c.id == trades.c.token_id)
+            .join(markets, markets.c.id == tokens.c.market_id)
+        )
+        .where(and_(*conditions))
+        .order_by(trades.c.ts.desc(), trades.c.trade_key.desc())
+        .limit(limit)
+    )
+    views = []
+    for r in conn.execute(stmt):
+        values = dict(r._mapping)
+        values["tx_hash"] = "0x" + bytes(values["tx_hash"]).hex()
+        values["side"] = "buy" if values["side"] == 1 else "sell"
+        views.append(TradeView(**values))
+    return views
+
+
+def signal_trades(conn: Connection, s: SignalDetail, limit: int = 200) -> list[TradeView]:
+    """The trades behind a signal, newest first.
+
+    `insider`: the wallet's trades in the signal's token. `wash_self` and `wash_pair`: the
+    trades of both wallets in the signal's market on `window_day`. Anything else: none.
+    """
+    if s.detector == "insider" and s.token_id is not None:
+        return _trade_views(
+            conn, [trades.c.wallet_id == s.wallet_id, trades.c.token_id == s.token_id], limit
+        )
+    if s.detector in ("wash_self", "wash_pair") and s.market_id and s.window_day:
+        wallet_ids = {s.wallet_id} | ({s.related_wallet_id} if s.related_wallet_id else set())
+        start = _day_start(s.window_day)
+        market_tokens = select(tokens.c.id).where(tokens.c.market_id == s.market_id)
+        return _trade_views(
+            conn,
+            [
+                trades.c.wallet_id.in_(sorted(wallet_ids)),
+                trades.c.ts >= start,
+                trades.c.ts < start + timedelta(days=1),
+                trades.c.token_id.in_(market_tokens.scalar_subquery()),
+            ],
+            limit,
+        )
+    return []
+
+
+def set_review(conn: Connection, signal_id: int, status: str, note: str) -> bool:
+    """Set the review status and note of a signal; false when the id no longer exists.
+
+    Only `status` and `note` are written; the detectors never touch them. An empty note is
+    stored as NULL, a longer one is cut at 2000 characters (NUL characters are dropped,
+    PostgreSQL text cannot hold them).
+    """
+    if status not in STATUSES:
+        raise ValueError(f"unknown status {status!r}")
+    note = note.replace("\x00", "")[:NOTE_MAX]
+    stmt = (
+        signals.update()
+        .where(signals.c.id == signal_id)
+        .values(status=status, note=note if note.strip() else None)
+    )
+    return conn.execute(stmt).rowcount == 1
