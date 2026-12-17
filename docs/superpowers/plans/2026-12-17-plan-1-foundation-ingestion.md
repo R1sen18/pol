@@ -141,7 +141,7 @@ Schema details the spec table does not fix:
 - `signals.status` default `'new'` with a check constraint on the four values; `signals.severity` check on `low`, `medium`, `high`.
 - Foreign keys from dimension to dimension tables only (`tokens.market_id`, `market_tags`, `signals.wallet_id`); none on `trades`, `wallet_token_stats`, `pair_daily`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_schema.py
@@ -176,21 +176,21 @@ def test_drop_expired_keeps_recent(conn):
     assert dropped == ["trades_y2026m09"]
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `uv run pytest tests/test_schema.py tests/test_partitions.py -v`
 Expected: FAIL (modules missing).
 
-- [ ] **Step 3: Implement `db.py`, `schema.py`, the migration, `partitions.py`, the fixtures and factories**
+- [x] **Step 3: Implement `db.py`, `schema.py`, the migration, `partitions.py`, the fixtures and factories**
 
 Write the migration by hand from `schema.py` (partitioned tables and the extension need explicit SQL); `test_model_matches_migration` keeps the two in step. Declare the trigram and pattern indexes in `schema.py` as well, so that the comparison comes back empty.
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 Run: `make check`
 Expected: all tests pass.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add database schema, migration, partition helpers and test fixtures"
