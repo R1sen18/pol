@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+import pytest
 from factories import (
     add_deposit,
     add_market,
@@ -227,6 +228,53 @@ def test_unknown_wallet_uses_fallbacks(conn):
     f = one(conn, "SELECT features FROM signals")[0]
     assert (f["points"]["fresh"], f["points"]["concentration"]) == (18, 20)
     assert (f["wallet_origin_ts"], f["distinct_markets"]) == ((NOW - 2 * DAY).isoformat(), 2)
+    assert f["join_date_known"] is False
+    assert one(conn, "SELECT reasons->>0 FROM signals") == (
+        "No join date known; the wallet's first trade seen by polscan was 2.0 days before its "
+        "first fill in this market",
+    )
+
+
+def test_wallet_with_a_join_date_reports_its_age(conn):
+    w = _wallet(conn)
+    _position(conn, w)
+    run_insider(conn, CFG, NOW, since=None)
+    f, reason = one(conn, "SELECT features, reasons->>0 FROM signals")
+    assert (f["wallet_origin_ts"], f["join_date_known"]) == ((NOW - 12 * HOUR).isoformat(), True)
+    assert reason == "Wallet was 12.0 hours old at its first fill in this market"
+
+
+def test_no_join_date_and_more_markets_than_the_scanner_has_seen_is_not_a_fresh_wallet(conn):
+    # Observed on real data: the API knows 2494 markets of a wallet without a join date and
+    # the scanner has seen one of them. Its first trade in the scanner's data, an hour before
+    # this fill, says nothing about its age.
+    w = _wallet(conn, join_date=None, distinct_markets=2494, first_trade_ts=NOW - HOUR)
+    _position(conn, w)
+    run_insider(conn, CFG, NOW, since=None)
+    score, f, reasons = one(conn, "SELECT score, features, reasons FROM signals")
+    # long shot 20, size 15, timing 10; no fresh points, 2494 markets are not concentrated
+    assert (score, f["points"]["fresh"], f["points"]["concentration"]) == (45, 0, 0)
+    assert (f["wallet_origin_ts"], f["join_date_known"], f["distinct_markets"]) == (
+        None,
+        False,
+        2494,
+    )
+    assert not [r for r in reasons if "old" in r or "first trade" in r]
+
+
+@pytest.mark.parametrize(("api_markets", "fresh"), [(1, 18), (2, 18), (3, 0)])
+def test_no_join_date_counts_from_the_first_trade_only_when_the_scanner_saw_every_market(
+    conn, api_markets, fresh
+):
+    # the scanner has seen two markets of the wallet, the first trade two days before the fill
+    w = _wallet(conn, join_date=None, distinct_markets=api_markets, first_trade_ts=NOW - 2 * DAY)
+    _position(conn, w)
+    _position(conn, w, net=Decimal("100"))
+    run_insider(conn, CFG, NOW, since=None)
+    f = one(conn, "SELECT features FROM signals")[0]
+    assert (f["points"]["fresh"], f["distinct_markets"]) == (fresh, api_markets)
+    origin = (NOW - 2 * DAY).isoformat() if fresh else None
+    assert (f["wallet_origin_ts"], f["join_date_known"]) == (origin, False)
 
 
 def test_unresolved_position_is_open(conn):

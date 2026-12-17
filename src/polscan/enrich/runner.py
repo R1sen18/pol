@@ -1,10 +1,10 @@
 """Enrich passes and the enrich loop (spec section 7.2).
 
-One pass runs the three enrich steps, each recorded as its own job. A step commits what
-its enrich function wrote, the "tried" marks of failed batches included, and only then
-records the job as failed when the function counted failures. A step that raises (the
-database is down, an unexpected error) is rolled back, recorded and logged; the next
-step runs all the same.
+One pass runs the three enrich steps, each recorded as its own job. A step calls its
+enrich function several times and commits what every call wrote, the "tried" marks of
+failed batches included; only then it records the job as failed when the calls counted
+failures. A step that raises (the database is down, an unexpected error) is rolled back,
+recorded and logged; the next step runs all the same.
 """
 
 import logging
@@ -25,8 +25,17 @@ from polscan.polymarket.gamma_api import GammaApi
 
 log = logging.getLogger(__name__)
 
-# Wallets per `enrich_wallets` call and calls per pass. A call sends two requests per wallet
-# before it writes, so small calls keep `stats_fetched_at` close to their commit.
+# Rows per call of an enrich function and calls per pass. A call sends all its requests
+# before it writes and commits, so a step works through a backlog in several small calls:
+# they keep the time stamps a call writes (`stats_fetched_at`, `resolved_recorded_at`) close
+# to its commit. Measured on 2026-12-17 at the default request interval: 17 seconds for 500
+# markets, 30 seconds for 1000 tokens, 1 to 2.4 seconds per wallet. Five calls of the market
+# and resolution steps add at most about 4 minutes to a pass and clear the markets, tokens
+# and waiting wallets of a backfill at about the same pace (README, "Enrich").
+MARKETS_PER_CALL = 500
+MARKET_CALLS = 5
+TOKENS_PER_CALL = 1000
+RESOLUTION_CALLS = 5
 WALLET_CHUNK = 20
 WALLET_CHUNKS = 10
 
@@ -35,44 +44,52 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _single_step(
+def _productive(result: EnrichResult) -> bool:
+    """Repeat a batch step while its calls find something and no batch fails.
+
+    A call that finds nothing had nothing due, or only rows the API does not list or has not
+    resolved; the next pass goes on from there. A failed batch means trouble with the API:
+    going on would mark more of the backlog as tried, to be asked again only a day later.
+    """
+    return result.done > 0 and result.failed == 0
+
+
+def _was_due(result: EnrichResult) -> bool:
+    """Repeat the wallet step until a call has nothing due; one failed wallet does not end it."""
+    return result.done + result.failed > 0
+
+
+def _step(
     engine: Engine,
     job: str,
     key: str,
+    unit: str,
     clock: Callable[[], datetime],
     call: Callable[[Connection, datetime], EnrichResult],
+    max_calls: int,
+    again: Callable[[EnrichResult], bool],
     totals: dict[str, int],
 ) -> None:
-    """One enrich call in one transaction, recorded as `job` with stats `key` and `failed`."""
+    """Up to `max_calls` enrich calls, each in its own transaction with its own time.
+
+    Recorded as one `job` with the summed stats `key` and `failed`. Every call is committed
+    whatever it counted as failed; the job fails afterwards when the sum is above zero.
+    """
     with job_run(engine, job, now=clock()) as stats:
-        with engine.begin() as conn:
-            result = call(conn, clock())
-        stats.update({key: result.done, "failed": result.failed})
-        totals[key] += result.done
-        totals["failed"] += result.failed
-        if result.failed > 0:
-            raise RuntimeError(f"{result.failed} batches failed")
-
-
-def _wallet_step(
-    engine: Engine, data_api: DataApi, clock: Callable[[], datetime], totals: dict[str, int]
-) -> None:
-    """Up to `WALLET_CHUNKS` calls of `WALLET_CHUNK` wallets, each committed on its own."""
-    with job_run(engine, "enrich_wallets", now=clock()) as stats:
         done = failed = 0
-        stats.update({"wallets": 0, "failed": 0})
-        for _ in range(WALLET_CHUNKS):
+        stats.update({key: 0, "failed": 0})
+        for _ in range(max_calls):
             with engine.begin() as conn:
-                result = enrich_wallets(conn, data_api, clock(), limit=WALLET_CHUNK)
+                result = call(conn, clock())
             done += result.done
             failed += result.failed
-            stats.update({"wallets": done, "failed": failed})
-            totals["wallets"] += result.done
+            stats.update({key: done, "failed": failed})
+            totals[key] += result.done
             totals["failed"] += result.failed
-            if result.done + result.failed == 0:
+            if not again(result):
                 break
         if failed > 0:
-            raise RuntimeError(f"{failed} wallets failed")
+            raise RuntimeError(f"{failed} {unit} failed")
 
 
 def run_enrich_once(
@@ -85,26 +102,21 @@ def run_enrich_once(
     totals = {"found": 0, "resolved": 0, "wallets": 0, "failed": 0}
 
     def markets(conn: Connection, now: datetime) -> EnrichResult:
-        return enrich_markets(conn, gamma, now)
+        return enrich_markets(conn, gamma, now, limit=MARKETS_PER_CALL)
 
     def resolutions(conn: Connection, now: datetime) -> EnrichResult:
-        return enrich_resolutions(conn, data_api, now)
+        return enrich_resolutions(conn, data_api, now, limit=TOKENS_PER_CALL)
 
-    for job, step in (
-        (
-            "enrich_markets",
-            lambda: _single_step(engine, "enrich_markets", "found", clock, markets, totals),
-        ),
-        (
-            "enrich_resolutions",
-            lambda: _single_step(
-                engine, "enrich_resolutions", "resolved", clock, resolutions, totals
-            ),
-        ),
-        ("enrich_wallets", lambda: _wallet_step(engine, data_api, clock, totals)),
+    def wallets(conn: Connection, now: datetime) -> EnrichResult:
+        return enrich_wallets(conn, data_api, now, limit=WALLET_CHUNK)
+
+    for job, key, unit, call, max_calls, again in (
+        ("enrich_markets", "found", "batches", markets, MARKET_CALLS, _productive),
+        ("enrich_resolutions", "resolved", "batches", resolutions, RESOLUTION_CALLS, _productive),
+        ("enrich_wallets", "wallets", "wallets", wallets, WALLET_CHUNKS, _was_due),
     ):
         try:
-            step()
+            _step(engine, job, key, unit, clock, call, max_calls, again, totals)
         except Exception:
             log.exception("%s failed", job)
     return totals

@@ -254,6 +254,11 @@ raise. A failed cycle is logged in `job_runs` and the loop continues.
   hours. A wallet the API does not know is marked as fetched; detectors then
   fall back to the wallet's first trade time and to the number of markets it
   traded in the scanner's own data.
+- One pass: up to 5 calls of 500 markets, then up to 5 calls of 1000 tokens,
+  then up to 10 calls of 20 wallets, each call in its own transaction. The
+  market and resolution steps repeat their call while it finds something and
+  no batch fails; the wallet step repeats until nothing is due. What is left
+  waits for the next pass.
 
 ### 7.3 Detectors
 
@@ -273,12 +278,24 @@ A candidate whose wallet has no stats, or stats older than 24 hours, gets
 
 | Feature | Rule | Points |
 | - | - | - |
-| Fresh wallet | wallet age at the first fill in this token (first fill minus `join_date`, or minus `first_trade_ts` when `join_date` is unknown): up to 1 day / 7 days / 30 days | 25 / 18 / 8 |
+| Fresh wallet | wallet age at the first fill in this token (first fill minus `join_date`; without a join date see below): up to 1 day / 7 days / 30 days | 25 / 18 / 8 |
 | Concentration | `distinct_markets` up to 3 / up to 10 | 20 / 10 |
 | Long shot | average buy price (`buy_cash / buy_shares`) up to 0.20 / 0.40 / 0.60 | 20 / 12 / 5 |
 | Size | net cash at least 50,000 / 20,000 / 5,000 | 15 / 10 / 5 |
 | Timing | share of buy cash within 24 hours before `resolved_at` at least 0.5; else within 72 hours at least 0.5; unresolved: 0 | 10 / 5 |
 | Funding | deposits in the 48 hours before the first fill at least 0.8 times buy cash | 10 |
+
+Fresh wallet without a join date. The API reports `join_date: null` for some
+wallets (25 of 620 fetched on 2026-12-17; 24 of them had more distinct
+markets at the API, 3 to 53,572, than in the scanner's two days of data).
+For such a wallet the age counts from
+`first_trade_ts`, the first trade in the scanner's own data, only when the
+API's `distinct_markets` is not larger than the number of markets the scanner
+has stored for the wallet, so that nothing points to a history before the
+scanner's data; otherwise the feature gives no points and no reason. A wallet
+without statistics (unknown to the API, or a failed fetch) has no such count
+and its age counts from `first_trade_ts`. In both cases the reason names the
+first trade the scanner has seen, not a wallet age.
 
 Score is the sum (maximum 100). `outcome` is `open` while unresolved, `won`
 when `final_price = 1`, `lost` when `final_price = 0`, `split` otherwise. A
@@ -394,7 +411,32 @@ lists page by keyset, 50 rows.
   is the wallet's count when its statistics were last fetched, not at the time
   of the trade, and for a wallet without statistics (unknown to the API, or a
   failed fetch) the wallet age counts from the first trade the scanner has
-  seen, so such a wallet can look younger than it is.
+  seen, so such a wallet can look younger than it is, most of all on a
+  database with little history. For a wallet with statistics but without a
+  join date the comparison of the API's market count with the scanner's own
+  decides: a wallet with a history before the scanner's data gets no fresh
+  wallet points, also when it really is new and one of its markets is missing
+  in the scanner's data. The API's count is up to a day old while the
+  scanner's count is current, so a wallet with a short history before the
+  scanner's data can pass the comparison until its statistics are fetched
+  again.
+- The insider timing feature says nothing in markets that live only hours or
+  days: every buy in a market that opens and resolves within 24 hours falls
+  into the 24 hours before the resolution, so each buyer there gets the full
+  timing points. The feature does not look at the market's lifetime.
+- The insider detector scores one wallet and one token at a time. A wallet
+  that holds both outcomes of a market, or opposite outcomes in related
+  markets, can appear with one signal per token; the positions are not netted.
+- Enrichment after a backfill takes hours, not minutes: one pass handles at
+  most 2,500 markets, 5,000 tokens and 200 wallets (README, "Enrich": about 2
+  hours for 2 days of history). In steady state the resolution step can be
+  the limit: tokens of markets that end within a day, or whose end date is
+  unknown, are due every 10 minutes, and when more are due than a pass
+  checks, each is checked less often and its resolution is recorded later.
+- A full detect pass (`--full`) issues one statement per candidate position
+  and runs in one transaction per detector: 2,000,000 positions with 60,000
+  candidates took 1 to 2 minutes in a test (13 times the candidate share
+  seen on real data).
 - The trade explorer can be slow for a wallet or market with millions of
   trades, because `trades` is indexed by `(wallet_id, ts)` and
   `(token_id, ts)` only: it walks the wallet's or market's trades from the

@@ -192,3 +192,19 @@ def test_due_query_reads_the_pending_index(conn):
         row[0] for row in conn.execute(text(f"EXPLAIN {wallets_module._DUE.text}"), {"limit": 20})
     )
     assert "ix_wallets_stats_pending" in plan
+
+
+def test_more_wallets_than_one_statement_has_parameters_can_be_requested(conn):
+    # A statement takes at most 65535 parameters; a detector pass after a long backfill can
+    # have more waiting wallets than that.
+    conn.execute(
+        text(
+            "INSERT INTO wallets (address) "
+            "SELECT '0x' || lpad(to_hex(n), 40, '0') FROM generate_series(1, 70000) n"
+        )
+    )
+    ids = list(conn.execute(text("SELECT id FROM wallets")).scalars())
+    request_wallet_stats(conn, ids, NOW)
+    assert one(conn, "SELECT count(*) FROM wallets WHERE stats_requested_at = :t", t=NOW) == (
+        70000,
+    )

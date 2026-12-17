@@ -1,9 +1,10 @@
 import signal
 from datetime import datetime
+from decimal import Decimal
 
 import pytest
-from enrich_fakes import FakeDataApi, FakeGamma
-from factories import add_market, add_wallet
+from enrich_fakes import FakeDataApi, FakeGamma, gm, ti
+from factories import add_market, add_token, add_wallet
 from helpers import NOW, SEC, W1, W2, fetch_all
 from sqlalchemy import text
 from typer.testing import CliRunner
@@ -115,7 +116,7 @@ def test_failed_wallets_fail_the_job_after_their_marks_are_committed(engine, cle
 def test_an_exception_from_a_step_is_recorded_and_the_next_steps_run(
     engine, clean_db, monkeypatch, caplog
 ):
-    def database_down(conn, gamma, now):
+    def database_down(conn, gamma, now, *, limit):
         conn.execute(text("UPDATE markets SET title = 'rolled back'"))
         raise ValueError("database down")
 
@@ -162,6 +163,126 @@ def test_wallet_chunks_stop_at_the_first_call_with_nothing_due(engine, clean_db,
     totals = run_enrich_once(engine, FakeGamma([], {}), FakeDataApi(), clock=lambda: NOW)
     assert calls == [20, 20, 20]
     assert (totals["wallets"], totals["failed"]) == (20, 3)
+
+
+def add_markets(engine, n: int) -> list[str]:
+    condition_ids = [f"0x{i:064x}" for i in range(1, n + 1)]
+    with engine.begin() as conn:
+        for condition_id in condition_ids:
+            add_market(conn, condition_id=condition_id, last_trade_ts=NOW)
+    return condition_ids
+
+
+def test_market_enrichment_repeats_its_call_within_one_pass(engine, clean_db, monkeypatch):
+    monkeypatch.setattr(runner, "MARKETS_PER_CALL", 2)
+    condition_ids = add_markets(engine, 5)
+    gamma = FakeGamma([gm(c) for c in condition_ids], {})
+    totals = run_enrich_once(engine, gamma, FakeDataApi(), clock=Ticker())
+    assert totals["found"] == 5
+    # three calls with markets (2, 2, 1), each committed with its own time; a fourth finds none
+    assert fetch_all(
+        engine, "SELECT meta_fetched_at, count(*) FROM markets GROUP BY 1 ORDER BY 1"
+    ) == [(NOW + SEC, 2), (NOW + 2 * SEC, 2), (NOW + 3 * SEC, 1)]
+    assert [len(call) for call in gamma.market_calls] == [2, 2, 1]
+    assert fetch_all(
+        engine, "SELECT started_at, stats FROM job_runs WHERE job = 'enrich_markets'"
+    ) == [(NOW, {"found": 5, "failed": 0})]
+
+
+def test_market_enrichment_stops_after_its_calls_per_pass(engine, clean_db, monkeypatch):
+    monkeypatch.setattr(runner, "MARKETS_PER_CALL", 1)
+    monkeypatch.setattr(runner, "MARKET_CALLS", 2)
+    condition_ids = add_markets(engine, 3)
+    gamma = FakeGamma([gm(c) for c in condition_ids], {})
+    totals = run_enrich_once(engine, gamma, FakeDataApi(), clock=lambda: NOW)
+    assert totals["found"] == 2
+    assert fetch_all(engine, "SELECT count(meta_fetched_at), count(*) FROM markets") == [(2, 3)]
+
+
+def test_a_call_that_finds_no_market_ends_the_repetition(engine, clean_db, monkeypatch):
+    # Gamma lists none of the first two markets (combo markets): the pass stops there and
+    # the next pass goes on with the markets that are left.
+    monkeypatch.setattr(runner, "MARKETS_PER_CALL", 2)
+    condition_ids = add_markets(engine, 3)
+    gamma = FakeGamma([gm(condition_ids[2])], {})
+    assert run_enrich_once(engine, gamma, FakeDataApi(), clock=lambda: NOW)["found"] == 0
+    assert fetch_all(engine, "SELECT count(meta_fetched_at) FROM markets") == [(2,)]
+    assert run_enrich_once(engine, gamma, FakeDataApi(), clock=lambda: NOW)["found"] == 1
+    assert fetch_all(engine, "SELECT ok FROM job_runs WHERE job = 'enrich_markets'") == [
+        (True,),
+        (True,),
+    ]
+
+
+def test_a_failed_batch_ends_the_repetition_of_its_step(engine, clean_db, monkeypatch):
+    # While the API fails, a pass must not mark the whole backlog as tried.
+    monkeypatch.setattr(runner, "MARKETS_PER_CALL", 1)
+    add_markets(engine, 3)
+    failing_gamma = FakeGamma([], {})
+    failing_gamma.on_request = raise_api_error
+    totals = run_enrich_once(engine, failing_gamma, FakeDataApi(), clock=lambda: NOW)
+    assert (totals["found"], totals["failed"]) == (0, 1)
+    assert fetch_all(engine, "SELECT count(meta_fetched_at) FROM markets") == [(1,)]
+    assert fetch_all(
+        engine, "SELECT ok, stats, error FROM job_runs WHERE job = 'enrich_markets'"
+    ) == [(False, {"found": 0, "failed": 1}, "1 batches failed")]
+
+
+def test_resolution_checks_repeat_while_tokens_resolve(engine, clean_db, monkeypatch):
+    monkeypatch.setattr(runner, "TOKENS_PER_CALL", 2)
+    condition_ids = add_markets(engine, 4)
+    with engine.begin() as conn:
+        market_ids = [m for (m,) in conn.execute(text("SELECT id FROM markets ORDER BY id"))]
+        for n, market_id in enumerate(market_ids):
+            add_token(conn, market_id, token_id=2 * n + 1)
+            add_token(conn, market_id, token_id=2 * n + 2)
+    # one token each of the first, second and fourth market has resolved; none of the third
+    api = FakeDataApi(
+        tokens=[
+            ti(str(2 * n + 1), condition_ids[n], resolved=True, final_price=Decimal("1"))
+            for n in (0, 1, 3)
+        ]
+    )
+    totals = run_enrich_once(engine, FakeGamma([], {}), api, clock=Ticker())
+    assert totals["resolved"] == 2
+    # market job (start, one call), then the resolution job: start and three calls of one
+    # market each; the third resolves nothing and ends the repetition before the fourth market
+    assert fetch_all(engine, "SELECT resolution_checked_at FROM markets ORDER BY id") == [
+        (NOW + 3 * SEC,),
+        (NOW + 4 * SEC,),
+        (NOW + 5 * SEC,),
+        (None,),
+    ]
+    assert fetch_all(
+        engine, "SELECT started_at, stats FROM job_runs WHERE job = 'enrich_resolutions'"
+    ) == [(NOW + 2 * SEC, {"resolved": 2, "failed": 0})]
+
+
+def test_resolution_checks_stop_after_their_calls_per_pass(engine, clean_db, monkeypatch):
+    monkeypatch.setattr(runner, "TOKENS_PER_CALL", 1)
+    monkeypatch.setattr(runner, "RESOLUTION_CALLS", 2)
+    condition_ids = add_markets(engine, 3)
+    with engine.begin() as conn:
+        market_ids = [m for (m,) in conn.execute(text("SELECT id FROM markets ORDER BY id"))]
+        for n, market_id in enumerate(market_ids):
+            add_token(conn, market_id, token_id=n + 1)
+    api = FakeDataApi(
+        tokens=[
+            ti(str(n + 1), condition_ids[n], resolved=True, final_price=Decimal("1"))
+            for n in range(3)
+        ]
+    )
+    totals = run_enrich_once(engine, FakeGamma([], {}), api, clock=lambda: NOW)
+    assert totals["resolved"] == 2
+    assert fetch_all(engine, "SELECT count(*) FROM tokens WHERE resolved") == [(2,)]
+
+
+def test_the_default_calls_per_pass():
+    # 5 calls of 500 markets and 5 calls of 1000 tokens: with 10 calls of 20 wallets a pass
+    # stays within a few minutes at the default request interval (README, "Enrich").
+    assert (runner.MARKETS_PER_CALL, runner.MARKET_CALLS) == (500, 5)
+    assert (runner.TOKENS_PER_CALL, runner.RESOLUTION_CALLS) == (1000, 5)
+    assert (runner.WALLET_CHUNK, runner.WALLET_CHUNKS) == (20, 10)
 
 
 def test_enrich_loop_sleeps_the_rest_of_the_interval_and_survives_failures(

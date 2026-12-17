@@ -172,19 +172,55 @@ A pass runs three steps, each recorded in `job_runs` as its own job:
 - `enrich_markets`: title, dates, volume, event and tags from the Gamma API
   for new markets, and once a day for unresolved markets traded in the last
   30 days. A market Gamma does not list keeps its feed title and is asked
-  again after 24 hours. Up to 500 markets per pass.
+  again after 24 hours. Up to 5 calls of 500 markets, so up to 2,500 markets
+  per pass.
 - `enrich_resolutions`: polls `/v2/tokens` and `/v2/resolutions` for the
   unresolved tokens of markets traded in the last 30 days: every 10 minutes
   when the market's end date is unknown, past or less than a day away,
-  otherwise every 6 hours. Up to 1000 tokens per pass.
+  otherwise every 6 hours. Up to 5 calls of 1,000 tokens, so up to 5,000
+  tokens per pass.
 - `enrich_wallets`: statistics (`/v2/user-stats`) and deposits
-  (`/v2/activity`) of the wallets a detector asked for, in up to 10 calls of
-  20 wallets, so up to 200 wallets per pass at two or more requests each.
+  (`/v2/activity`) of the wallets a detector asked for, oldest request first,
+  in up to 10 calls of 20 wallets, so up to 200 wallets per pass at two or
+  more requests each.
+
+Every call commits on its own. The market and resolution steps repeat their
+call while it finds something (a market Gamma lists, a token that resolved)
+and no batch fails; the wallet step repeats until no wallet is waiting.
+Whatever is left is taken up by the next pass, which starts at once when a
+pass took longer than the poll interval.
 
 A batch or wallet whose requests fail is logged and marked as tried, so it
 does not block the queue; the step commits what it wrote and records the job
 with `ok = false` and the number of failures in `stats.failed`. A failed step
-does not stop the following ones.
+does not stop the following ones, and `--once` still exits with code 0, so
+check `job_runs` or the log.
+
+How long the loop needs to catch up, at the default request interval
+(measured on 2026-12-17; the API's response times vary):
+
+| Step | One call | Per hour while all three steps are busy | Per hour on its own |
+| - | - | - | - |
+| markets | 500 in about 17 seconds | about 12,000 to 20,000 | about 100,000 |
+| resolutions | 1,000 tokens in about 30 seconds | about 25,000 to 40,000 tokens | about 120,000 tokens |
+| wallets | 20 in 20 to 50 seconds (1 to 2.5 seconds per wallet) | about 1,000 to 1,600 | about 1,500 to 3,600 |
+
+A pass with all three steps busy takes 7 to 12 minutes, one without waiting
+wallets about 4 minutes. After a backfill of 2 days (measured: about 48,000
+markets, 95,000 tokens and 750 wallets with positions the insider detector
+looks at) metadata, resolutions and wallet statistics are complete after
+about 2 hours; after a backfill of 7 days expect 5 to 6 hours. Until then the
+insider and skill detectors see only part of the history: positions wait for
+their wallet's statistics, and a token counts as open until its resolution
+has been read. `N` waiting wallets need `N / 200` passes, for example about
+2 hours for 2,500 wallets. The `waiting` number of the `detect_insider` job
+counts positions, not wallets; one wallet often has several.
+
+In steady state the resolution step is the busy one: every unresolved token
+of a market that ends within a day, or whose end date is not known yet, is
+due every 10 minutes, and one pass checks at most 5,000 of them. With more
+such tokens than the loop can check, each is checked less often and a
+resolution is recorded later; nothing is skipped.
 
 ## Detect
 
@@ -203,7 +239,15 @@ pass, on the positions that changed since its last successful start (minus
 `POLSCAN_DETECT_SKILL_INTERVAL_SECONDS` (3600). The wash detector runs once
 a day, from 00:10 UTC on, for the two preceding UTC days. `--full` evaluates
 every position, runs the skill detector regardless of its interval and the
-wash detector for every completed UTC day in `pair_daily`.
+wash detector for every completed UTC day in `pair_daily`. Run it after a
+backfill, after the detect loop was stopped for more than two days (the daily
+wash run does not go further back), and after changing a detector setting or
+updating polscan, because stored signals keep their score until their
+position changes. A full pass over 2,000,000 positions with 60,000 candidate
+positions took 1 to 2 minutes in a test.
+
+A detector that fails is logged and recorded with `ok = false`; `--once`
+still exits with code 0, so check `job_runs` or the log.
 
 ## Signals and their settings
 
@@ -225,6 +269,17 @@ deposits shortly before the first fill funded it. The detector asks the
 enrich loop for the wallet's statistics first and evaluates the position once
 they are at most 24 hours old. A lost position's score is multiplied by 0.25,
 which usually drops it below the storage threshold.
+
+The wallet's age counts from the join date the API reports. Some wallets
+have none (25 of 620 in one sample, 24 of them with more markets at the API
+than in polscan's data, up to 53,572). For
+those the first trade polscan has stored stands for the wallet's start, but
+only when the API reports no more distinct markets for the wallet than
+polscan has seen, so that nothing points to a history before polscan's data;
+otherwise the position gets no fresh wallet points. The reason then reads
+"No join date known; the wallet's first trade seen by polscan was ..."
+instead of stating an age. A wallet without any statistics (unknown to the
+API, or a failed fetch) is treated the same way with its first stored trade.
 
 Abnormally successful wallet (`skill`, one signal per wallet): the wallet's
 resolved positions, one per event, are compared with the win probabilities

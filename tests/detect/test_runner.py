@@ -135,6 +135,13 @@ def test_full_run_covers_every_day_in_pair_daily(engine, clean_db):
     ) == [("3",)]
 
 
+def test_full_run_on_an_empty_database_records_three_successful_jobs(engine, clean_db):
+    results = run_detect_once(engine, CFG, NOON, full=True)
+    assert set(results) == {"insider", "skill", "wash"}
+    assert all(r.as_stats() == DetectorResult().as_stats() for r in results.values())
+    assert ok_jobs(engine) == ["detect_insider", "detect_skill", "detect_wash"]
+
+
 def test_full_run_ignores_the_skill_interval(engine, clean_db):
     run_detect_once(engine, CFG, NOON)
     run_detect_once(engine, CFG, NOON + MIN, full=True)

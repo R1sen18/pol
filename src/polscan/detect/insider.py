@@ -31,13 +31,17 @@ class InsiderInput:
     buy_cash: Decimal
     buy_shares: Decimal
     first_fill_ts: datetime
-    wallet_origin_ts: datetime
+    # The wallet's join date, else its first trade in the scanner's data (see `_SELECT`);
+    # None when neither says how old the wallet is.
+    wallet_origin_ts: datetime | None
     distinct_markets: int
     resolved_at: datetime | None
     buy_cash_24h: Decimal
     buy_cash_72h: Decimal
     deposits_before: Decimal
     final_price: Decimal | None
+    # False when `wallet_origin_ts` is not a join date.
+    join_date_known: bool = True
 
 
 @dataclass(frozen=True)
@@ -65,17 +69,33 @@ def _age_text(age: timedelta) -> str:
     return f"{hours / 24:.1f} days"
 
 
+def _fresh_reason(age: timedelta, join_date_known: bool) -> str:
+    """What is known about the wallet's age: an age only when the API gave a join date."""
+    if join_date_known:
+        return f"Wallet was {_age_text(age)} old at its first fill in this market"
+    if age == timedelta(0):
+        return (
+            "No join date known; the first fill in this market is the wallet's first trade "
+            "seen by polscan"
+        )
+    return (
+        f"No join date known; the wallet's first trade seen by polscan was {_age_text(age)} "
+        "before its first fill in this market"
+    )
+
+
 def score_insider(x: InsiderInput, cfg: DetectSettings) -> InsiderScore:
     """Points per feature as in the table of spec 7.3; `lost` is scaled by the lost factor."""
     points = dict.fromkeys(("fresh", "concentration", "longshot", "size", "timing", "funding"), 0)
     reasons: list[str] = []
 
-    age = max(x.first_fill_ts - x.wallet_origin_ts, timedelta(0))
-    for days, pts in zip(cfg.insider_fresh_days, cfg.insider_fresh_points, strict=True):
-        if age <= timedelta(days=days):
-            points["fresh"] = pts
-            reasons.append(f"Wallet was {_age_text(age)} old at its first fill in this market")
-            break
+    if x.wallet_origin_ts is not None:
+        age = max(x.first_fill_ts - x.wallet_origin_ts, timedelta(0))
+        for days, pts in zip(cfg.insider_fresh_days, cfg.insider_fresh_points, strict=True):
+            if age <= timedelta(days=days):
+                points["fresh"] = pts
+                reasons.append(_fresh_reason(age, x.join_date_known))
+                break
 
     for limit, pts in zip(
         cfg.insider_concentration_markets, cfg.insider_concentration_points, strict=True
@@ -173,17 +193,27 @@ WITH signalled AS (
 ),
 {cand},
 own_markets AS (
-    -- fallback for wallets without `distinct_markets`: once per wallet, not once per candidate
+    -- markets in the scanner's own data, for wallets without `distinct_markets` or without
+    -- a join date: once per wallet, not once per candidate
     SELECT s2.wallet_id, CAST(count(DISTINCT k2.market_id) AS integer) AS n
     FROM wallet_token_stats s2 JOIN tokens k2 ON k2.id = s2.token_id
     WHERE s2.wallet_id IN (
         SELECT c.wallet_id FROM cand c JOIN wallets w ON w.id = c.wallet_id
-        WHERE w.distinct_markets IS NULL
+        WHERE w.distinct_markets IS NULL OR w.join_date IS NULL
     )
     GROUP BY s2.wallet_id
 )
 SELECT q.*,
-       COALESCE(q.join_date, q.first_trade_ts, q.first_fill_ts) AS wallet_origin_ts,
+       -- Without a join date the wallet's first trade in the scanner's data stands for its
+       -- start, but only when the API reports no more markets than the scanner has seen:
+       -- otherwise the wallet has a history before the scanner's data and its age is unknown.
+       -- A wallet without statistics (unknown to the API, or a failed fetch) has no such
+       -- count and keeps the fallback.
+       CASE WHEN q.join_date IS NOT NULL THEN q.join_date
+            WHEN q.api_markets > q.own_markets THEN NULL
+            ELSE COALESCE(q.first_trade_ts, q.first_fill_ts)
+       END AS wallet_origin_ts,
+       q.join_date IS NOT NULL AS join_date_known,
        CASE WHEN q.resolved_at IS NULL THEN 0 ELSE (
            SELECT COALESCE(sum(t.cash_usd), 0) FROM trades t
            WHERE t.wallet_id = q.wallet_id AND t.token_id = q.token_id AND t.side = 1
@@ -205,6 +235,7 @@ FROM (
            COALESCE(s.first_ts, s.last_ts, s.updated_at) AS first_fill_ts,
            w.join_date, w.first_trade_ts, w.stats_fetched_at,
            COALESCE(w.distinct_markets, o.n) AS distinct_markets,
+           w.distinct_markets AS api_markets, o.n AS own_markets,
            m.resolved_at, k.final_price
     FROM cand c
     JOIN wallet_token_stats s ON s.wallet_id = c.wallet_id AND s.token_id = c.token_id
@@ -268,6 +299,7 @@ def run_insider(
             buy_cash_72h=r.buy_cash_72h,
             deposits_before=r.deposits_before,
             final_price=r.final_price,
+            join_date_known=r.join_date_known,
         )
         s = score_insider(x, cfg)
         score, reasons = s.score, s.reasons

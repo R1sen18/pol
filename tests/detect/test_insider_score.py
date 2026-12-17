@@ -98,6 +98,29 @@ def test_wallet_origin_after_first_fill_counts_as_age_zero():
     assert score_insider(replace(BASE, wallet_origin_ts=NOW + HOUR), CFG).points["fresh"] == 25
 
 
+def test_unknown_wallet_age_gives_no_fresh_points_and_no_reason():
+    s = score_insider(replace(BASE, wallet_origin_ts=None, join_date_known=False), CFG)
+    assert (s.points["fresh"], s.score, len(s.reasons)) == (0, 75, 5)
+    assert not [r for r in s.reasons if "old" in r or "first trade" in r]
+
+
+def test_reason_states_a_wallet_age_only_when_the_join_date_is_known():
+    joined = score_insider(BASE, CFG)
+    assert joined.reasons[0] == "Wallet was 12.0 hours old at its first fill in this market"
+    seen = score_insider(replace(BASE, join_date_known=False), CFG)
+    assert seen.points == joined.points
+    assert seen.reasons[0] == (
+        "No join date known; the wallet's first trade seen by polscan was 12.0 hours before "
+        "its first fill in this market"
+    )
+    assert seen.reasons[1:] == joined.reasons[1:]
+    first = score_insider(replace(BASE, join_date_known=False, wallet_origin_ts=NOW), CFG)
+    assert first.reasons[0] == (
+        "No join date known; the first fill in this market is the wallet's first trade seen "
+        "by polscan"
+    )
+
+
 # Boundaries of every band of spec 7.3: just below, at and just above each threshold.
 
 

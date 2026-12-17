@@ -9,8 +9,8 @@ import logging
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import Connection, bindparam, text
-from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy import BigInteger, Connection, bindparam, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
 
 from polscan.enrich import EnrichResult, lock_wallets
 from polscan.polymarket.data_api import DataApi
@@ -24,19 +24,21 @@ logger = logging.getLogger(__name__)
 
 # Pending: requested and not answered since. A pending request keeps its time, so that a
 # wallet asked for again and again keeps its place in the queue. The rows are locked in
-# address order, the order in which `store_batch` upserts wallets.
+# address order, the order in which `store_batch` upserts wallets. The ids are one array
+# parameter: a detector pass can ask for more wallets than a statement takes parameters
+# (65535), and several statements would not lock in one address order.
 _REQUEST = text(
     """
     UPDATE wallets SET stats_requested_at = :now
     WHERE id IN (
         SELECT id FROM wallets
-        WHERE id IN :ids
+        WHERE id = ANY(:ids)
           AND NOT (stats_requested_at IS NOT NULL
                    AND (stats_fetched_at IS NULL OR stats_requested_at > stats_fetched_at))
         ORDER BY address
         FOR NO KEY UPDATE)
     """
-).bindparams(bindparam("ids", expanding=True))
+).bindparams(bindparam("ids", type_=ARRAY(BigInteger)))
 
 # The WHERE clause is the predicate of the partial index `ix_wallets_stats_pending`;
 # without that index every call reads all of `wallets`.
