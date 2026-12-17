@@ -134,8 +134,8 @@ Types: `ts` columns are `TIMESTAMPTZ`; money and share amounts are `NUMERIC`.
 | `tags` | `id INT` (Gamma tag id) | `label`, `slug` |
 | `market_tags` | `(market_id, tag_id)` | |
 | `trades` (partitioned by month on `ts`) | `(ts, trade_key BYTEA)` | `tx_hash BYTEA`, `wallet_id`, `token_id` (FK `tokens.id`), `side SMALLINT` (1 buy, -1 sell), `price`, `size`, `cash_usd`; indexes `(wallet_id, ts)`, `(token_id, ts)` |
-| `wallet_token_stats` | `(wallet_id, token_id)` | `buy_shares`, `buy_cash`, `sell_shares`, `sell_cash`, `n_fills`, `first_ts`, `last_ts` |
-| `pair_daily` (partitioned by month on `day`) | `(day, wallet_lo, wallet_hi, market_id)` | `n_fills`, `shares`, `cash_usd`; `wallet_lo <= wallet_hi`, equal means self trade |
+| `wallet_token_stats` | `(wallet_id, token_id)` | `buy_shares`, `buy_cash`, `sell_shares`, `sell_cash`, `n_fills`, `first_ts`, `last_ts`, `updated_at` (time of the last change to the row) |
+| `pair_daily` (partitioned by month on `day`) | `(day, wallet_lo, wallet_hi, market_id)` | `n_fills`, `shares`, `cash_usd`; wallet ids with `wallet_lo <= wallet_hi`, equal means self trade |
 | `wallet_deposits` | `(wallet_id, tx_hash)` | `ts`, `usdc` |
 | `signals` | `id BIGSERIAL`, `UNIQUE (detector, dedup_key)` | `wallet_id`, `related_wallet_id`, `market_id`, `token_id`, `window_day`, `score SMALLINT`, `severity`, `outcome`, `features JSONB`, `reasons JSONB`, `status`, `note`, `created_at`, `updated_at` |
 | `ingest_state` | `stream TEXT` (`live`, `backfill`) | `covered_until`, `walk_stop_ts`, `resume_cursor`, `updated_at` |
@@ -170,7 +170,9 @@ first page whose smallest timestamp is below `stop_ts`, discard rows below
 
 - Live cycle: `stop_ts = covered_until - INGEST_OVERLAP_SECONDS` (default
   300); on first start `covered_until` is the start time. When the walk
-  completes, `covered_until` becomes the newest timestamp it saw. Cycles
+  completes, `covered_until` becomes the newest timestamp the feed served
+  (never the local clock, so a lagging feed is not skipped); an empty feed
+  leaves it unchanged. Cycles
   repeat every `INGEST_POLL_SECONDS` (default 30).
 - Backfill: `stop_ts = now - days`. After each committed page the state row
   stores the cursor of the earliest page that still contributes carried rows.
@@ -205,7 +207,8 @@ raise. A failed cycle is logged in `job_runs` and the loop continues.
 
 ### 7.2 Enrich
 
-- Market metadata: for markets with `meta_fetched_at IS NULL`, call Gamma
+- Market metadata: for new markets, and once a day for markets that are
+  still unresolved and traded in the last 30 days, call Gamma
   `/markets/keyset` with up to 100 condition ids and `closed=any`; then Gamma
   `/events/keyset` for the event ids to store tags. A market Gamma does not
   return keeps its feed title and gets `meta_fetched_at` set, so it is not
@@ -232,11 +235,14 @@ raise. A failed cycle is logged in `job_runs` and the loop continues.
 All numbers below are setting defaults (call P8). Scores are integers from 0
 to 100, rounded half up. The insider detector runs every 5 minutes, the skill
 detector once per hour, the wash detector once per UTC day for the two
-preceding days.
+preceding days. `polscan detect run --once --full` re-evaluates everything,
+including every past day of `pair_daily`; run it after a backfill.
 
 Insider-style position (`detector = insider`, one signal per wallet and token).
 Candidates: `wallet_token_stats` rows with `buy_cash - sell_cash >= 5000`
-that changed since the last run, or whose token resolved since the last run.
+that changed since the last run (by `updated_at`), or whose token resolved
+since the last run. A row that already has a signal stays a candidate when it
+falls below 5000 and is then scored 0.
 A candidate whose wallet has no stats, or stats older than 24 hours, gets
 `stats_requested_at` set and is evaluated on a later run. Points:
 
@@ -251,7 +257,9 @@ A candidate whose wallet has no stats, or stats older than 24 hours, gets
 
 Score is the sum (maximum 100). `outcome` is `open` while unresolved, `won`
 when `final_price = 1`, `lost` when `final_price = 0`, `split` otherwise. A
-`lost` signal's score is multiplied by 0.25.
+`lost` signal's score is multiplied by 0.25, which puts it below the storage
+threshold of 30: lost positions disappear from the list unless a reviewer
+already changed their status.
 
 Abnormally successful wallet (`detector = skill`, one signal per wallet).
 Take the wallet's resolved tokens with `final_price` 0 or 1, net shares above
@@ -322,6 +330,12 @@ lists page by keyset, 50 rows.
   already paired transaction are stored but not paired (`mixed_tx`).
 - Downtime longer than the feed's window (up to two months) leaves a
   permanent gap in the bare feed.
+- The feed leaves out fills smaller than 0.01 shares (`filter_amount`
+  defaults to 0.01 and cannot be switched off), so "every fill" means every
+  fill of at least 0.01 shares.
+- A live walk that has to catch up after long downtime is not resumable: if
+  it fails it restarts from the head. Inserts are idempotent, so this costs
+  time, not correctness.
 - The taker and pairing rules were verified on a small live sample. The live
   contract tests re-check them; a failing check must stop pairing work, not
   be worked around.
@@ -343,5 +357,6 @@ Three plans, each ending in working, tested software:
 Plan 1 creates the complete database schema and the test factories for every
 table. Plans 2 and 3 both depend on plan 1 only and can run in parallel after
 it: plan 3 is built and tested against seeded data. Both add services to
-`docker-compose.yml` and sections to `README.md`; whoever merges second
-resolves those two small conflicts by keeping both additions.
+`docker-compose.yml`, sections to `README.md` and commands to `cli.py`, and
+plan 3 adds dependencies (`pyproject.toml`, `uv.lock`); whoever merges second
+keeps both additions and regenerates `uv.lock`.

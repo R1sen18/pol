@@ -49,7 +49,7 @@
 - Produces: `encode_cursor(values: Sequence[int | str]) -> str` (URL-safe base64 of JSON) and `decode_cursor(token: str | None) -> list | None` (`None` for `None`; raises `HTTPException(400)` for anything undecodable).
 - Produces: `@dataclass class Page[T]` with `rows: list[T]`, `next_cursor: str | None`.
 - Produces Jinja filters registered in `create_app`: `usd` (`Decimal("1234.5")` to `$1,234.50`, `None` to `n/a`), `shares` (`1,234.57`), `pct` (`0.4567` to `45.7%`), `short_addr` (`0x1234...abcd`), `ts` (UTC `YYYY-MM-DD HH:MM`), `ago` (`3 min ago`, given `now`).
-- Produces: `base.html` with navigation (Dashboard, Signals, Trades, a search box posting `GET /search`), a `content` block, and script tags for the two vendored files and `charts.js` (all `defer`).
+- Produces: `base.html` with navigation (Dashboard, Signals, Trades, a search box posting `GET /search`), a `content` block, and script tags for the two vendored files and `charts.js` (all `defer`). It carries `<meta name="htmx-config" content='{"includeIndicatorStyles": false}'>`, because HTMX otherwise injects a `<style>` element that the Content-Security-Policy blocks. No template uses a `style=` attribute; all styling is in `app.css`.
 - Produces: `charts.js`: for every `<canvas data-chart="ID">` reads the JSON in `<script type="application/json" id="ID">` (`{"type", "labels", "datasets", "x_title", "y_title"}`) and renders a Chart.js chart with axis titles and, for more than one dataset, a legend.
 - Vendored files: take the minified HTMX 2.x build and the Chart.js 4.x UMD build from the packages' `dist` folders on `registry.npmjs.org` (`htmx.org`, `chart.js`); record exact versions and SHA-256 sums in `VERSIONS.md`.
 
@@ -70,6 +70,9 @@ def test_csp_header_on_every_response(client):
 def test_unknown_route_renders_404_page(client):
     r = client.get("/nope")
     assert r.status_code == 404 and "<nav" in r.text
+
+def test_htmx_indicator_styles_are_disabled(client):
+    assert "includeIndicatorStyles" in client.get("/nope").text and " style=" not in client.get("/nope").text
 
 def test_base_template_has_no_inline_script(client):
     assert re.search(r"<script(?![^>]*\b(src|type=\"application/json\"))", client.get("/nope").text) is None

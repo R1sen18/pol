@@ -15,7 +15,7 @@
 ## Global Constraints
 
 - All constraints of plan 1 apply (English and ASCII only, Data API v2 only, `Decimal` for numbers, offline default tests, real PostgreSQL in tests, below 5 requests per second per host).
-- Detector thresholds and weights are never literals in detector code; they come from `DetectSettings` with the defaults of spec section 7.3.
+- The thresholds, time windows and points of spec section 7.3 are never literals in detector code; they come from `DetectSettings`. The constants of the skill and wash score formulas (50, 10, 60, 40, 25) are named module constants.
 - Scores are integers 0 to 100. Rounding is half up.
 - Wording in `reasons` describes observations ("Wallet was 0.4 days old at its first fill"); it never states wrongdoing.
 - A detector run is idempotent: running it twice on unchanged data changes no row except `updated_at`.
@@ -50,14 +50,14 @@
 - Produces on `DataApi`:
   - `get_tokens(self, token_ids: Sequence[str]) -> list[TokenInfo]`: `GET /tokens?token_id=<csv>`, 50 ids per request.
   - `get_resolutions(self, condition_ids: Sequence[str]) -> list[ResolutionInfo]`: `GET /resolutions?condition=<csv>`, 20 per request; ids not matching `^0x[0-9a-f]{64}$` are left out before batching.
-  - `get_user_stats(self, address: str) -> UserStats | None`: `GET /user-stats?user=`; `data: null` gives `None`. `distinct_markets` is the field `trades`; `realized_pnl` and `volume_usdc` come from `all_time_pnl`.
+  - `get_user_stats(self, address: str) -> UserStats | None`: `GET /user-stats?user=`; `data: null` gives `None`. `distinct_markets` is the field `trades`; `realized_pnl` and `volume_usdc` come from `all_time_pnl`, which can be `null` for a known user: both are then `None`.
   - `get_deposits(self, address: str, *, max_pages: int = 5) -> list[Deposit]`: `GET /activity` with `user`, `type=DEPOSIT`, `exclude_deposits_withdrawals=false`, `start=1`, `limit=1000`, following cursors.
 - Produces `class GammaApi` with `__init__(self, client: ApiClient)`:
   - `get_markets(self, condition_ids: Sequence[str]) -> list[GammaMarket]`: `GET /markets/keyset` with one `condition_ids` parameter per id (100 per request), `closed=any`, `limit=100`.
   - `get_event_tags(self, event_ids: Sequence[int]) -> dict[int, list[Tag]]`: `GET /events/keyset` with one `id` parameter per id (50 per request), `closed=any`, `limit=100`.
 - All datetimes are timezone-aware UTC. Gamma sends two formats: `2026-12-17T20:00:00Z` and `2026-12-17 11:09:37.221319+00`; parse both.
 
-- [ ] **Step 1: Extend `scripts/record_fixtures.py` and record** one real response per fixture file (tokens and resolutions for three condition ids taken from the recorded trade page, user stats for one wallet of that page, `user_stats_unknown` for `0x` + `"0" * 39 + "1"`, deposits for the same wallet, Gamma markets and events for the same conditions). If the network refuses a host, stop and report.
+- [ ] **Step 1: Extend `scripts/record_fixtures.py` and record** one real response per fixture file (tokens and resolutions for three condition ids taken from the recorded trade page plus one condition that is already resolved, taken from Gamma `/markets/keyset?closed=true&order=closedTime&ascending=false&limit=3`, so that the resolutions fixture holds at least one row with `resolved_at`; user stats for one wallet of that page, `user_stats_unknown` for `0x` + `"0" * 39 + "1"`, deposits for the same wallet, Gamma markets and events for the same conditions). If the network refuses a host, stop and report.
 
 - [ ] **Step 2: Write the failing tests** (fixtures served through `httpx.MockTransport`; `requests` is the list of URLs sent)
 
@@ -78,6 +78,11 @@ def test_resolved_at_is_aware_utc():
 
 def test_unknown_user_returns_none():
     assert api.get_user_stats("0x" + "0" * 39 + "1") is None
+
+def test_user_stats_with_null_all_time_pnl():
+    # fixture copy with "all_time_pnl": null
+    s = api.get_user_stats(W)
+    assert (s.realized_pnl, s.volume_usdc) == (None, None)
 
 def test_user_stats_maps_trades_to_distinct_markets():
     s = api.get_user_stats(W)
@@ -130,7 +135,7 @@ git add -A && git commit -m "Add readers for tokens, resolutions, user stats, de
 
 **Interfaces:**
 - Consumes: `markets.last_trade_ts`, which `store_batch` of plan 1 keeps as the greatest trade timestamp of the market.
-- Produces: `enrich_markets(conn: Connection, gamma: GammaApi, now: datetime, *, limit: int = 500) -> int`. Due: `meta_fetched_at IS NULL`, or `gamma_market_id IS NULL AND meta_fetched_at <= now - 24 hours`. Stores every `GammaMarket` field, replaces the market's rows in `market_tags` (upserting `tags`), sets `meta_fetched_at = now` on every market it asked about, found or not. Returns the number of markets found.
+- Produces: `enrich_markets(conn: Connection, gamma: GammaApi, now: datetime, *, limit: int = 500) -> int`. Due: `meta_fetched_at IS NULL`; or `meta_fetched_at <= now - 24 hours` and the market is unknown to Gamma so far (`gamma_market_id IS NULL`) or still unresolved (`resolved_at IS NULL`) with `last_trade_ts >= now - 30 days`. The daily refresh keeps `end_date`, `closed_time`, volume and tags current until resolution. Stores every `GammaMarket` field, replaces the market's rows in `market_tags` (upserting `tags`), sets `meta_fetched_at = now` on every market it asked about, found or not. Returns the number of markets found.
 - Produces: `enrich_resolutions(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 1000) -> int`. Due tokens: `resolved = false`, market `last_trade_ts >= now - 30 days`, and `resolution_checked_at IS NULL OR resolution_checked_at <= now - interval`, where interval is 10 minutes when `end_date IS NULL OR end_date <= now + 1 day`, else 6 hours; oldest check first. Calls `get_tokens`, then `get_resolutions` for the markets that became resolved. Sets `tokens.resolved`, `final_price`, `resolved_recorded_at = now` (only on the change to resolved), `markets.resolution_checked_at = now`, `markets.resolution_status`, and `markets.resolved_at` (from `ResolutionInfo.resolved_at`, else `closed_time`, else `now`). Returns the number of tokens newly resolved.
 - Produces (tests): `FakeGamma(markets: list[GammaMarket], tags: dict[int, list[Tag]])` and `FakeDataApi(tokens=..., resolutions=..., stats=..., deposits=...)` implementing the methods of Task 1 from in-memory data and recording their arguments in `market_calls`, `tag_calls`, `token_calls`, `resolution_calls`, `stats_calls`, `deposit_calls` (one list entry per call). Builders with defaults for every other field: `gm(condition_id, **overrides) -> GammaMarket`, `ti(token_id, condition_id, **overrides) -> TokenInfo`. Constants and query helpers (`NOW`, `HOUR`, `C1`, `W1`, `one`, `all_rows`, ...) come from `tests/helpers.py` of plan 1; `NOW` is a `datetime` there.
 
@@ -156,6 +161,13 @@ def test_market_unknown_to_gamma_is_marked_and_not_retried_for_a_day(conn):
     assert one(conn, "SELECT title FROM markets") == ("From feed",)
 
 # tests/enrich/test_resolutions.py
+def test_unresolved_market_metadata_is_refreshed_daily(conn):
+    add_market(conn, condition_id=C1, gamma_market_id=5, meta_fetched_at=NOW - 25 * HOUR, last_trade_ts=NOW)
+    add_market(conn, condition_id=C2, gamma_market_id=6, meta_fetched_at=NOW - 25 * HOUR, last_trade_ts=NOW, resolved_at=NOW - HOUR)
+    gamma = FakeGamma([gm(C1, closed_time=NOW - MIN)], {})
+    enrich_markets(conn, gamma, NOW)
+    assert gamma.market_calls == [[C1]]
+
 def test_marks_token_resolved_once(conn):
     m = add_market(conn, condition_id=C1, end_date=NOW - HOUR, last_trade_ts=NOW - HOUR)
     t = add_token(conn, m, token_id=11)
@@ -208,7 +220,7 @@ git add -A && git commit -m "Add market metadata and resolution enrichment"
 - Consumes: `FakeDataApi`, `UserStats`, `Deposit`.
 - Produces: `STATS_MAX_AGE = timedelta(hours=24)`.
 - Produces: `request_wallet_stats(conn: Connection, wallet_ids: Sequence[int], now: datetime) -> None` (sets `stats_requested_at = now`).
-- Produces: `enrich_wallets(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 200) -> int`. Due: `stats_requested_at IS NOT NULL AND (stats_fetched_at IS NULL OR stats_fetched_at < stats_requested_at)`, oldest request first. For each: `get_user_stats` then `get_deposits`; stores `join_date`, `distinct_markets`, `realized_pnl`, `volume_usdc`, `stats` (the raw object), upserts `wallet_deposits`, sets `stats_fetched_at = now`. An unknown wallet (`None`) gets only `stats_fetched_at = now`. An `ApiError` for one wallet is logged and the loop continues with the next. Returns the number of wallets processed.
+- Produces: `enrich_wallets(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 200) -> int`. Due: `stats_requested_at IS NOT NULL AND (stats_fetched_at IS NULL OR stats_fetched_at < stats_requested_at)`, oldest request first. For each: `get_user_stats` then `get_deposits`; stores `join_date`, `distinct_markets`, `realized_pnl`, `volume_usdc`, `stats` (the raw object), upserts `wallet_deposits`, sets `stats_fetched_at = now`. An unknown wallet (`None`) gets only `stats_fetched_at = now`. Any exception for one wallet is logged, that wallet's `stats_fetched_at` is set to `now` as well (so one bad wallet cannot block the queue), and the loop continues with the next. Returns the number of wallets processed. The function makes two or more HTTP calls per wallet, so callers keep `limit` small (see Task 8).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -250,16 +262,16 @@ git add -A && git commit -m "Add wallet statistics and deposit enrichment"
 - Test: `tests/detect/test_signals.py`
 
 **Interfaces:**
-- Produces: `DetectSettings` (pydantic-settings, `env_prefix="POLSCAN_DETECT_"`) and `get_detect_settings()`. Fields and defaults (spec 7.3):
+- Produces: `DetectSettings` (pydantic-settings, `env_prefix="POLSCAN_DETECT_"`, reads `.env`, `extra="ignore"`) and `get_detect_settings()`. Fields and defaults (spec 7.3):
   - loops: `enrich_poll_seconds = 60`, `detect_poll_seconds = 300`, `skill_interval_seconds = 3600`
-  - insider: `insider_min_net_cash = 5000`, `insider_fresh_days = (1, 7, 30)`, `insider_fresh_points = (25, 18, 8)`, `insider_concentration_markets = (3, 10)`, `insider_concentration_points = (20, 10)`, `insider_longshot_prices = (0.20, 0.40, 0.60)`, `insider_longshot_points = (20, 12, 5)`, `insider_size_cash = (50000, 20000, 5000)`, `insider_size_points = (15, 10, 5)`, `insider_timing_share = 0.5`, `insider_timing_points = (10, 5)`, `insider_funding_hours = 48`, `insider_funding_share = 0.8`, `insider_funding_points = 10`, `insider_lost_factor = 0.25`
+  - insider: `insider_min_net_cash = 5000`, `insider_timing_hours = (24, 72)`, `insider_fresh_days = (1, 7, 30)`, `insider_fresh_points = (25, 18, 8)`, `insider_concentration_markets = (3, 10)`, `insider_concentration_points = (20, 10)`, `insider_longshot_prices = (0.20, 0.40, 0.60)`, `insider_longshot_points = (20, 12, 5)`, `insider_size_cash = (50000, 20000, 5000)`, `insider_size_points = (15, 10, 5)`, `insider_timing_share = 0.5`, `insider_timing_points = (10, 5)`, `insider_funding_hours = 48`, `insider_funding_share = 0.8`, `insider_funding_points = 10`, `insider_lost_factor = 0.25`
   - skill: `skill_min_positions = 20`, `skill_min_position_cash = 100`, `skill_min_z = 3.0`, `skill_min_profit = 5000`
   - wash: `wash_self_min_cash = 1000`, `wash_self_full_cash = 20000`, `wash_pair_min_fills = 20`, `wash_pair_min_cash = 5000`, `wash_pair_min_share = 0.5`, `wash_pair_full_cash = 50000`
   - Decimal-typed where they are compared with money or prices.
 - Produces: `round_half_up(x: Decimal | float) -> int`; `severity_for(score: int) -> str | None` (`None` below 30, `low` 30 to 49, `medium` 50 to 69, `high` from 70).
 - Produces: `@dataclass class Signal` with `detector: str`, `dedup_key: str`, `wallet_id: int`, `score: int`, `features: dict`, `reasons: list[str]`, and optional `related_wallet_id: int | None`, `market_id: int | None`, `token_id: int | None`, `window_day: date | None`, `outcome: str | None` (all default `None`).
 - Produces: `@dataclass class SignalCounts` with `created`, `updated`, `deleted` (ints, default 0) and `__add__`; `upsert_signals(conn: Connection, signals: Sequence[Signal], now: datetime) -> SignalCounts`. Rules (spec section 6): score at least 30 inserts or updates everything except `status`, `note`, `created_at`; score below 30 with no stored row does nothing; below 30 with a stored row deletes it when its status is `new`, otherwise updates it with severity `low`.
-- Produces: `@dataclass class DetectorResult` with `candidates: int = 0`, `evaluated: int = 0`, `waiting: int = 0`, `signals: SignalCounts`, and `as_stats() -> dict`.
+- Produces: `@dataclass class DetectorResult` with `candidates: int = 0`, `evaluated: int = 0`, `waiting: int = 0`, `signals: SignalCounts = field(default_factory=SignalCounts)`, and `as_stats() -> dict` with exactly the keys `candidates`, `evaluated`, `waiting`, `created`, `updated`, `deleted` (plan 3 reads `evaluated` from `job_runs.stats`).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -322,7 +334,8 @@ git add -A && git commit -m "Add detector settings and signal store"
 `score_insider` follows the table in spec 7.3. Age in days is `(first_fill_ts - wallet_origin_ts)`, negative ages count as 0. Average buy price is `buy_cash / buy_shares`; with `buy_shares = 0` the long shot points are 0. Timing: 10 points when `buy_cash_24h / buy_cash >= 0.5`, else 5 when `buy_cash_72h / buy_cash >= 0.5`, else 0; 0 when `resolved_at` is `None`. `outcome`: `open` (`final_price is None`), `won` (1), `lost` (0), `split` (other). Final score is the sum, times `insider_lost_factor` for `lost`, rounded half up. One reason string per feature with points above 0.
 
 `run_insider`:
-- Candidates: `wallet_token_stats` with `buy_cash - sell_cash >= insider_min_net_cash` and (`since` is `None`, or `last_ts >= since`, or the token's `resolved_recorded_at >= since`, or the wallet's `stats_fetched_at >= since`).
+- Candidates: `wallet_token_stats` rows that either have `buy_cash - sell_cash >= insider_min_net_cash` or already have an `insider` signal, and for which `since` is `None`, or `updated_at >= since` (change time, so rows written by a backfill or after downtime qualify too), or the token's `resolved_recorded_at >= since`, or the wallet's `stats_fetched_at >= since`.
+- A candidate below `insider_min_net_cash` (the position was sold down) is passed to `upsert_signals` with score 0, which removes or downgrades its signal.
 - A candidate whose wallet has `stats_fetched_at IS NULL` or older than `now - STATS_MAX_AGE` is counted in `waiting`, passed to `request_wallet_stats`, and not evaluated.
 - Inputs: `wallet_origin_ts` is `join_date`, else `first_trade_ts`; `distinct_markets` is the wallet's value, else the count of distinct markets in its `wallet_token_stats`; `buy_cash_24h` and `buy_cash_72h` are sums of `cash_usd` of the wallet's buys of this token in `trades` within the 24 and 72 hours up to `resolved_at`; `deposits_before` is the sum of `wallet_deposits.usdc` in the `insider_funding_hours` before `first_ts`.
 - Signal: `detector="insider"`, `dedup_key=f"{wallet_id}:{token_id}"`, `market_id` and `token_id` set, `features` holds every input (decimals as strings, datetimes ISO) plus `points`.
@@ -390,7 +403,8 @@ def test_unknown_wallet_uses_fallbacks(conn):
     assert (f["points"]["fresh"], f["points"]["concentration"]) == (18, 20)
 
 def test_below_minimum_net_cash_is_not_a_candidate(conn): ...
-def test_since_limits_candidates_to_changed_rows(conn): ...       # last_ts, resolved_recorded_at, stats_fetched_at each re-qualify
+def test_position_sold_below_minimum_loses_its_unreviewed_signal(conn): ...   # signal exists, net cash now 100: deleted
+def test_since_limits_candidates_to_changed_rows(conn): ...       # updated_at, resolved_recorded_at, stats_fetched_at each re-qualify; an old last_ts with a new updated_at qualifies
 def test_second_run_changes_nothing(conn): ...                    # created 0, updated 1, same score
 ```
 
@@ -471,7 +485,7 @@ git add -A && git commit -m "Add abnormally successful wallet detector"
 - Produces: `score_wash_self(cash: Decimal, cfg: DetectSettings) -> int` and `score_wash_pair(min_share: Decimal, cash: Decimal, cfg: DetectSettings) -> int` (formulas of spec 7.3, rounded half up).
 - Produces: `run_wash(conn: Connection, cfg: DetectSettings, day: date, now: datetime) -> DetectorResult` for one UTC day of `pair_daily`, summed over markets per `(wallet_lo, wallet_hi)`.
   - Self (`wallet_lo = wallet_hi`, cash at least `wash_self_min_cash`): `detector="wash_self"`.
-  - Pair (different wallets, fills at least `wash_pair_min_fills`, cash at least `wash_pair_min_cash`, and the pair's cash divided by each wallet's total paired cash that day at least `wash_pair_min_share`): `detector="wash_pair"`, `min_share` is the smaller of the two shares.
+  - Pair (different wallets, fills at least `wash_pair_min_fills`, cash at least `wash_pair_min_cash`, and the pair's cash divided by each wallet's total paired cash that day at least `wash_pair_min_share`; a wallet's total is the sum over all `pair_daily` rows of that day containing it, self-trade rows counted once): `detector="wash_pair"`, `min_share` is the smaller of the two shares.
   - Both: `dedup_key=f"{wallet_lo}:{wallet_hi}:{day}"`, `wallet_id=wallet_lo`, `related_wallet_id=wallet_hi`, `window_day=day`, `market_id` is the market with the most cash for the pair that day, features `n_fills`, `cash`, `share_lo`, `share_hi`, `markets`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -517,15 +531,16 @@ git add -A && git commit -m "Add wash and self trading detector"
 
 **Files:**
 - Create: `src/polscan/enrich/runner.py`, `src/polscan/detect/runner.py`
-- Modify: `src/polscan/cli.py` (`polscan enrich run [--once]`, `polscan detect run [--once]`), `docker-compose.yml` (services `enrich`, `detect`), `README.md`
+- Modify: `src/polscan/cli.py` (`polscan enrich run [--once]`, `polscan detect run [--once] [--full]`), `docker-compose.yml` (services `enrich`, `detect`), `README.md`
 - Test: `tests/enrich/test_runner.py`, `tests/detect/test_runner.py`
 
 **Interfaces:**
-- Produces: `run_enrich_once(engine: Engine, gamma: GammaApi, data_api: DataApi, now: datetime) -> dict[str, int]`: runs `enrich_markets`, `enrich_resolutions`, `enrich_wallets`, each in its own transaction and its own `job_run` (`enrich_markets`, `enrich_resolutions`, `enrich_wallets`); a failing step does not stop the following ones.
-- Produces: `run_detect_once(engine: Engine, cfg: DetectSettings, now: datetime) -> dict[str, DetectorResult]`:
+- Produces: `run_enrich_once(engine: Engine, gamma: GammaApi, data_api: DataApi, clock: Callable[[], datetime]) -> dict[str, int]`: runs `enrich_markets`, `enrich_resolutions`, `enrich_wallets`, each in its own `job_run` (`enrich_markets`, `enrich_resolutions`, `enrich_wallets`); a failing step does not stop the following ones. `enrich_wallets` is called in chunks: up to 10 calls with `limit=20`, each in its own transaction with a fresh `clock()` value, stopping at the first call that returns 0. Short transactions keep `stats_fetched_at` close to the commit time (the insider detector looks back only 60 seconds past its previous run) and keep row locks on `wallets` brief, since the ingest loop upserts the same rows.
+- Produces: `run_detect_once(engine: Engine, cfg: DetectSettings, now: datetime, *, full: bool = False) -> dict[str, DetectorResult]`; every `job_run` gets `now=now`:
   - `detect_insider` every call, with `since = last_ok_start(conn, "detect_insider") - 60 seconds` (or `None`).
   - `detect_skill` when no successful run started within `skill_interval_seconds`.
-  - `detect_wash` when no successful run started since today's 00:10 UTC; it processes yesterday and the day before.
+  - `detect_wash` when `now` is at or after today's 00:10 UTC and no successful run started since then; it processes yesterday and the day before.
+  - With `full=True` (CLI `polscan detect run --once --full`, to be run after a backfill): insider with `since=None`, skill regardless of its interval, wash for every completed UTC day that has rows in `pair_daily`.
   - Each in its own transaction and `job_run`, stats from `DetectorResult.as_stats()`.
 - Produces: loops `run_enrich_loop(...)` and `run_detect_loop(...)` with `sleep`, `clock` and `max_cycles` parameters like `run_live_loop` in plan 1.
 
@@ -534,7 +549,7 @@ git add -A && git commit -m "Add wash and self trading detector"
 ```python
 def test_enrich_once_runs_three_jobs_and_survives_one_failure(engine, clean_db):
     # FakeGamma raises ApiError; FakeDataApi works
-    run_enrich_once(engine, failing_gamma, data_api, NOW)
+    run_enrich_once(engine, failing_gamma, data_api, clock=lambda: NOW)
     assert fetch_all(engine, "SELECT job, ok FROM job_runs ORDER BY id") == \
         [("enrich_markets", False), ("enrich_resolutions", True), ("enrich_wallets", True)]
 
@@ -546,6 +561,9 @@ def test_detect_schedule(engine, clean_db):
 
 def test_insider_since_comes_from_last_successful_run(engine, clean_db): ...
 def test_wash_runs_again_after_midnight(engine, clean_db): ...
+def test_wash_does_not_run_before_ten_past_midnight(engine, clean_db): ...
+def test_full_run_covers_every_day_in_pair_daily(engine, clean_db): ...     # rows on three past days, full=True: signals for all three
+def test_wallet_enrichment_runs_in_chunks_of_20(engine, clean_db): ...        # 45 due wallets: three chunks, 45 fetched
 ```
 
 - [ ] **Step 2: Run to verify failure** (`uv run pytest tests/enrich/test_runner.py tests/detect/test_runner.py -v`, expected FAIL)

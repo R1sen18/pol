@@ -41,7 +41,7 @@
 - Test: `tests/test_config.py`, `tests/test_cli.py`
 
 **Interfaces:**
-- Produces: `polscan.config.Settings` (pydantic-settings, `env_prefix="POLSCAN_"`, reads `.env`) with exactly these fields and defaults:
+- Produces: `polscan.config.Settings` (pydantic-settings, `env_prefix="POLSCAN_"`, reads `.env`, `extra="ignore"` so that keys of other settings classes in the same `.env` do not raise) with exactly these fields and defaults:
   - `database_url: str = "postgresql+psycopg://polscan:polscan@localhost:5432/polscan"`
   - `test_database_url: str = "postgresql+psycopg://polscan:polscan@localhost:5432/polscan_test"`
   - `data_api_base: str = "https://data-api.polymarket.com/v2"`
@@ -51,7 +51,7 @@
   - `ingest_poll_seconds: int = 30`
   - `ingest_overlap_seconds: int = 300`
   - `ingest_page_limit: int = 1000`
-  - `retention_months: int | None = None`
+  - `retention_months: int | None = Field(default=None, ge=1)`
   - `web_host: str = "127.0.0.1"`, `web_port: int = 8000`
 - Produces: `polscan.config.get_settings() -> Settings` (cached).
 - Produces: `polscan.cli.app` (Typer) registered as console script `polscan`, with empty sub-apps `ingest`, `db`.
@@ -120,18 +120,22 @@ git add -A && git commit -m "Add project scaffold, settings and development data
 - Produces: `polscan.schema.metadata` and one `sqlalchemy.Table` per table of spec section 6, named exactly: `wallets`, `markets`, `tokens`, `tags`, `market_tags`, `trades`, `wallet_token_stats`, `pair_daily`, `wallet_deposits`, `signals`, `ingest_state`, `job_runs`. Columns and keys as in spec section 6.
 - Produces: `polscan.partitions.ensure_month_partition(conn: Connection, table: str, month: datetime.date) -> None` (table is `"trades"` or `"pair_daily"`; partition name `<table>_yYYYYmMM`; no-op when it exists) and `drop_expired_partitions(conn: Connection, table: str, keep_months: int, today: datetime.date) -> list[str]` (drops partitions wholly older than `keep_months` full months before `today`'s month, returns their names).
 - Produces (tests): fixtures `engine` (session scope: drops and recreates schema `public` in the test database, runs `alembic upgrade head`), `conn` (function scope: connection in a transaction that is rolled back), `clean_db` (function scope: truncates every table after the test, for tests that commit).
-- Produces (tests): `tests/factories.py` with `make_trade_row(**overrides) -> TradeRow` (added in Task 3) and database helpers that insert one row with sensible defaults and return its id: `add_wallet(conn, **cols) -> int`, `add_market(conn, **cols) -> int`, `add_token(conn, market_id, **cols) -> int`, `add_trade(conn, wallet_id, token_id, **cols) -> None` (creates the partition when missing), `add_wallet_token_stats(conn, wallet_id, token_id, **cols) -> None`, `add_pair_daily(conn, **cols) -> None`, `add_signal(conn, wallet_id, **cols) -> int` (default `dedup_key` is a fresh UUID, default detector `insider`, score 50, severity `medium`), `add_job_run(conn, job, **cols) -> int`. Every helper generates unique values for unique columns that the caller does not pass.
+- Produces (tests): `tests/factories.py` with `make_trade_row(**overrides) -> TradeRow` (added in Task 3) and database helpers that insert one row with sensible defaults and return its id: `add_wallet(conn, **cols) -> int`, `add_market(conn, **cols) -> int`, `add_token(conn, market_id, **cols) -> int`, `add_trade(conn, wallet_id, token_id, **cols) -> None` (creates the partition when missing), `add_wallet_token_stats(conn, wallet_id, token_id, **cols) -> None`, `add_pair_daily(conn, **cols) -> None`, `add_signal(conn, wallet_id, **cols) -> int` (default `dedup_key` is a fresh UUID, default detector `insider`, score 50, severity `medium`), `add_job_run(conn, job, **cols) -> int`. Further helpers: `add_deposit(conn, wallet_id, **cols) -> None`, `add_tag(conn, market_id, **cols) -> int` (upserts the tag and links it to the market), `set_ingest_state(conn, stream, **cols) -> None`. Every helper generates unique values for unique columns that the caller does not pass.
 - Produces (tests): `tests/helpers.py`, used by the tests of all three plans:
   - constants `T = 1_797_500_000` (epoch seconds), `NOW = datetime.fromtimestamp(T, UTC)`, timedeltas `SEC`, `MIN`, `HOUR`, `DAY`; wallet addresses `W1 < W2 < W3`; transaction hashes `TX0` to `TX5`; condition ids `C1` to `C3`.
   - `one(conn, sql, **params) -> tuple` (exactly one row), `all_rows(conn, sql, **params) -> list[tuple]`, `fetch_all(engine, sql, **params) -> list[tuple]`, `count(engine_or_conn, table) -> int`.
-  - `truncate_all(engine) -> None` (`TRUNCATE ... RESTART IDENTITY` on every table), `covered_until(engine) -> int` (epoch seconds of `ingest_state('live')`), `snapshot(engine) -> dict[str, list[tuple]]`: sorted rows of `trades`, `wallet_token_stats` and `pair_daily` with wallet addresses and token id strings in place of surrogate ids.
+  - `truncate_all(engine) -> None` (`TRUNCATE ... RESTART IDENTITY` on every table, then drops every partition of `trades` and `pair_daily`, so that the schema again equals the migration; `clean_db` calls it), `covered_until(engine) -> int` (epoch seconds of `ingest_state('live')`), `snapshot(engine) -> dict[str, list[tuple]]`: sorted rows of `trades`, `wallet_token_stats` (without `updated_at`) and `pair_daily` with wallet addresses, token id strings and condition ids in place of surrogate ids.
   - `row(ts: int, tx: str, wallet: str, **overrides) -> TradeRow` (added in Task 3, wraps `make_trade_row`).
 
 Schema details the spec table does not fix:
 - `trades` and `pair_daily` are declared with `postgresql_partition_by="RANGE (ts)"` and `"RANGE (day)"`; the migration creates no partitions.
 - Extension `pg_trgm`; GIN trigram indexes on `wallets.name`, `wallets.pseudonym`, `markets.title`, `markets.slug`; btree `text_pattern_ops` index on `wallets.address`.
-- Indexes: `trades (wallet_id, ts)`, `trades (token_id, ts)`, `wallet_token_stats (token_id)`, `wallet_token_stats (last_ts)`, `pair_daily (day, wallet_hi)`, `signals (detector, score DESC)`, `signals (wallet_id)`, `signals (market_id)`, `signals (created_at)`, `tokens (market_id)`, `job_runs (job, started_at DESC)`.
+- Indexes: `trades (wallet_id, ts)`, `trades (token_id, ts)`, `wallet_token_stats (token_id)`, `wallet_token_stats (updated_at)`, `pair_daily (day, wallet_hi)`, `signals (detector, score DESC)`, `signals (wallet_id)`, `signals (market_id)`, `signals (created_at)`, `tokens (market_id)`, `job_runs (job, started_at DESC)`.
 - `tokens.resolved_recorded_at` and `markets.last_trade_ts` are `TIMESTAMPTZ NULL`.
+- `tokens.resolved` is `BOOLEAN NOT NULL DEFAULT false`; `markets.closed` is `BOOLEAN NOT NULL DEFAULT false`; the amount and count columns of `wallet_token_stats` and `pair_daily` are `NOT NULL DEFAULT 0`.
+- `wallet_token_stats.updated_at TIMESTAMPTZ NOT NULL DEFAULT now()` (set to `now()` by every insert or update; plan 2 selects changed rows by it).
+- `wallet_deposits.tx_hash` is `BYTEA`, like `trades.tx_hash`.
+- `pair_daily.wallet_lo` and `wallet_hi` are wallet ids (`wallets.id`), ordered by id, not by address.
 - `pair_daily` key is `(day, wallet_lo, wallet_hi, market_id)` with check `wallet_lo <= wallet_hi`.
 - `signals.status` default `'new'` with a check constraint on the four values; `signals.severity` check on `low`, `medium`, `high`.
 - Foreign keys from dimension to dimension tables only (`tokens.market_id`, `market_tags`, `signals.wallet_id`); none on `trades`, `wallet_token_stats`, `pair_daily`.
@@ -161,7 +165,7 @@ def test_signal_status_is_constrained(conn):
 def test_ensure_is_idempotent(conn):
     ensure_month_partition(conn, "trades", date(2026, 12, 1))
     ensure_month_partition(conn, "trades", date(2026, 12, 17))
-    names = conn.execute(text("SELECT relname FROM pg_class WHERE relname LIKE 'trades_y%'")).scalars().all()
+    names = conn.execute(text("SELECT relname FROM pg_class WHERE relname LIKE 'trades_y%' AND relkind = 'r'")).scalars().all()
     assert names == ["trades_y2026m12"]
 
 def test_drop_expired_keeps_recent(conn):
@@ -202,7 +206,7 @@ git add -A && git commit -m "Add database schema, migration, partition helpers a
 - Test: `tests/polymarket/test_http.py`, `tests/polymarket/test_data_api_trades.py`, `tests/live/test_trades_contract.py`
 
 **Interfaces:**
-- Produces: `class ApiError(Exception)` with `status: int`, `code: str | None`, `message: str`; `class CursorRejected(ApiError)`.
+- Produces: `class ApiError(Exception)` with `__init__(self, status: int, code: str | None, message: str)` and the same three attributes; `class CursorRejected(ApiError)`.
 - Produces: `class ApiClient` with `__init__(self, base_url: str, *, min_interval: float = 0.2, max_retries: int = 6, transport: httpx.BaseTransport | None = None, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic)`, `get_json(self, path: str, params: Sequence[tuple[str, str]] = ()) -> Any`, attribute `retries: int`. Sends `Accept-Encoding: gzip` and `User-Agent: polscan`. Decodes with `json.loads(text, parse_float=Decimal)`.
 - Produces: `@dataclass(frozen=True, slots=True) class TradeRow` with fields `proxy_wallet: str` (lowercased), `side: str` (`"BUY"`/`"SELL"`), `token_id: str`, `condition_id: str` (lowercased), `size: Decimal`, `price: Decimal`, `timestamp: int`, `transaction_hash: str` (lowercased), `title: str`, `slug: str`, `event_slug: str`, `outcome: str`, `outcome_index: int`, `name: str`, `pseudonym: str`.
 - Produces: `@dataclass(frozen=True) class TradePage` with `rows: list[TradeRow]`, `next_cursor: str | None`, `request_cursor: str | None`.
@@ -389,7 +393,7 @@ git add -A && git commit -m "Add deterministic trade keys and counterparty pairi
 **Interfaces:**
 - Consumes: `key_trades`, `pair_transaction`, `ensure_month_partition`, schema tables, fixtures `conn`.
 - Produces: `@dataclass class BatchStats` with integer fields `rows`, `inserted`, `paired_tx`, `unpaired_tx`, `mixed_tx` (all default 0) and `__add__`.
-- Produces: `store_batch(conn: Connection, rows: Sequence[TradeRow]) -> BatchStats`. `rows` must hold complete transactions. Runs inside the caller's transaction and performs steps 1 to 5 of spec 7.1: upsert wallets (`name` and `pseudonym` overwritten when non-empty, `first_trade_ts` least, `last_trade_ts` greatest), markets (`condition_id`, `title`, `slug`, `event_slug`, `last_trade_ts` greatest; never overwrite a non-empty title with an empty one), tokens (`token_id`, `market_id`, `outcome`, `outcome_index`); ensure partitions for every month present; insert trades with `ON CONFLICT DO NOTHING RETURNING trade_key`; add only the inserted rows to `wallet_token_stats`; pair transactions whose rows were all inserted (`paired_tx`), count transactions where only some were inserted (`mixed_tx`) and those where `pair_transaction` returned `None` (`unpaired_tx`); add pairs to `pair_daily` (day is the UTC date of the timestamp). `cash_usd = size * price`, `side` is 1 for `BUY` and -1 for `SELL`. Use one multi-row statement per table, not one statement per row.
+- Produces: `store_batch(conn: Connection, rows: Sequence[TradeRow]) -> BatchStats`. `rows` must hold complete transactions. Runs inside the caller's transaction and performs steps 1 to 5 of spec 7.1: upsert wallets (`name` and `pseudonym` overwritten when non-empty, `first_trade_ts` least, `last_trade_ts` greatest), markets (`condition_id`, `title`, `slug`, `event_slug`, `last_trade_ts` greatest; never overwrite a non-empty title with an empty one), tokens (`token_id`, `market_id`, `outcome`, `outcome_index`); ensure partitions for every month present; insert trades with `ON CONFLICT DO NOTHING RETURNING trade_key`; add only the inserted rows to `wallet_token_stats`; pair transactions whose rows were all inserted (`paired_tx`), count transactions where only some were inserted (`mixed_tx`) and those where `pair_transaction` returned `None` (`unpaired_tx`); add pairs to `pair_daily` (day is the UTC date of the timestamp; `wallet_lo` and `wallet_hi` are the two wallets' ids as `least(id_a, id_b)` and `greatest(id_a, id_b)`, whatever the order of their addresses; `market_id` is the id of the pair's `condition_id`). Every insert or update of `wallet_token_stats` sets `updated_at = now()`. `cash_usd = size * price`, `side` is 1 for `BUY` and -1 for `SELL`. Use one multi-row statement per table, not one statement per row.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -416,6 +420,13 @@ def test_second_store_of_same_batch_changes_nothing(conn):
     assert _count(conn, "trades") == 2
     assert conn.execute(text("SELECT sum(n_fills) FROM wallet_token_stats")).scalar_one() == 2
     assert conn.execute(text("SELECT sum(n_fills) FROM pair_daily")).scalar_one() == 1
+
+def test_pair_is_ordered_by_wallet_id_not_address(conn):
+    store_batch(conn, [make_trade_row(proxy_wallet=W2, transaction_hash=TX0)])       # W2 gets the smaller id
+    store_batch(conn, [make_trade_row(proxy_wallet=W1), make_trade_row(proxy_wallet=W2, side="SELL")])
+    lo, hi = conn.execute(text("SELECT wallet_lo, wallet_hi FROM pair_daily")).one()
+    ids = dict(conn.execute(text("SELECT address, id FROM wallets")).all())
+    assert (lo, hi) == (ids[W2], ids[W1]) and lo < hi
 
 def test_identical_rows_are_both_stored(conn):
     rows = [make_trade_row(proxy_wallet=W1), make_trade_row(proxy_wallet=W1), make_trade_row(proxy_wallet=W2, size=Decimal("20"), side="SELL")]
@@ -478,11 +489,11 @@ git add -A && git commit -m "Add idempotent batch store with wallet and pair agg
 
 **Interfaces:**
 - Consumes: `store_batch`, `BatchStats`, `TradePage`, `TradeRow`, `CursorRejected`, `DataApi`, fixtures `engine`, `clean_db`.
-- Produces: `polscan.jobs.job_run(engine: Engine, job: str) -> ContextManager[dict]`: yields a mutable `stats` dict; on exit inserts one `job_runs` row (`ok` true, or false with `error` set to the exception text, then re-raises). `polscan.jobs.last_ok_start(conn: Connection, job: str) -> datetime | None`.
+- Produces: `polscan.jobs.job_run(engine: Engine, job: str, *, now: datetime | None = None) -> ContextManager[dict]`: yields a mutable `stats` dict; `started_at` is `now` when given, else the wall clock (callers that receive a `now` pass it on, which keeps schedules testable); on exit inserts one `job_runs` row (`ok` true, or false with `error` set to the exception text, then re-raises). `polscan.jobs.last_ok_start(conn: Connection, job: str) -> datetime | None`.
 - Produces: `class TradeSource(Protocol)` with `fetch_trades_page(self, cursor: str | None = None) -> TradePage`.
 - Produces: `@dataclass class WalkResult` with `pages: int`, `stats: BatchStats`, `top_ts: int | None`, `completed: bool`.
 - Produces: `run_walk(engine: Engine, source: TradeSource, *, stream: str, stop_ts: int, resume_cursor: str | None = None) -> WalkResult`.
-- Produces: `run_live_cycle(engine: Engine, source: TradeSource, settings: Settings, now: int) -> WalkResult`, `run_backfill(engine: Engine, source: TradeSource, days: int, now: int, *, resume: bool = False) -> WalkResult`, `run_live_loop(engine, source, settings, *, sleep=time.sleep, clock=time.time, max_cycles: int | None = None) -> None`.
+- Produces: `run_live_cycle(engine: Engine, source: TradeSource, settings: Settings, now: int, *, retry_counter: Callable[[], int] = lambda: 0) -> WalkResult` (`retry_counter` returns the HTTP client's running retry total; the CLI passes `lambda: client.retries`), `run_backfill(engine: Engine, source: TradeSource, days: int, now: int, *, resume: bool = False) -> WalkResult`, `run_live_loop(engine, source, settings, *, sleep=time.sleep, clock=time.time, max_cycles: int | None = None) -> None`.
 - Produces (tests): `FakeSource(pages: list[list[TradeRow]], *, fail_on_call: int | None = None, reject_cursors: set[str] = frozenset())`; page `i` is requested with cursor `None` for `i == 0` and `f"c{i}"` otherwise; `next_cursor` is `f"c{i + 1}"` or `None` on the last page; attribute `calls: list[str | None]`. `fail_on_call` is the zero-based index of the request that raises `ApiError(500, None, "fake")`; a cursor in `reject_cursors` raises `CursorRejected`.
 
 Walk algorithm (`run_walk`):
@@ -512,7 +523,8 @@ loop:
     cursor = page.next_cursor
 ```
 
-- `run_live_cycle`: reads `ingest_state('live')`; missing row means `covered_until = now`. Walks with `stop_ts = covered_until - settings.ingest_overlap_seconds` and no resume cursor. On completion sets `covered_until = max(covered_until, top_ts)`. Wraps the cycle in `job_run(engine, "ingest_live")` with stats `pages`, `rows`, `inserted`, `paired_tx`, `unpaired_tx`, `mixed_tx`, `http_retries`, `lag_seconds` (`now - top_ts`).
+- `run_live_cycle`: reads `ingest_state('live')`; a missing row or a `NULL` `covered_until` means `covered_until = now`. Walks with `stop_ts = covered_until - settings.ingest_overlap_seconds` and no resume cursor. On completion sets `covered_until = top_ts` (the newest timestamp the feed served, not the local clock, so a lagging feed is not skipped); when the feed was empty (`top_ts is None`) `covered_until` stays as it was. Wraps the cycle in `job_run(engine, "ingest_live", now=...)` with stats `pages`, `rows`, `inserted`, `paired_tx`, `unpaired_tx`, `mixed_tx`, `http_retries` (increase of `retry_counter()` during the cycle), `lag_seconds` (`now - top_ts`, `None` for an empty feed).
+- Guards in `run_walk`: raise `RuntimeError` after 20 consecutive empty pages, and when a page's `next_cursor` equals the cursor it was requested with.
 - `run_backfill`: with `resume=False` walks from the head with `stop_ts = now - days * 86400`. With `resume=True` it needs an `ingest_state('backfill')` row with a `resume_cursor` (otherwise it raises `ValueError`), ignores `days`, and continues from that cursor with the stored `walk_stop_ts`; on `CursorRejected` it clears the cursor and restarts from the head with the same stored `walk_stop_ts`. Job name `ingest_backfill`.
 - `run_live_loop`: runs cycles `ingest_poll_seconds` apart; an exception in a cycle is logged and the loop continues; once per UTC day, when `retention_months` is set, calls `drop_expired_partitions` for `trades` and `pair_daily`.
 
@@ -574,15 +586,31 @@ def test_first_live_cycle_starts_at_now_minus_overlap(engine, clean_db):
     pages = [[row(T - 10, TX1, W1), row(T - 400, TX2, W1)]]
     run_live_cycle(engine, FakeSource(pages), Settings(_env_file=None), now=T)
     assert count(engine, "trades") == 1                       # overlap is 300 seconds
-    assert covered_until(engine) == T                       # max(now, top_ts)
+    assert covered_until(engine) == T - 10                  # newest feed timestamp, not the local clock
 
 def test_watermark_advances_only_when_walk_completes(engine, clean_db):
     run_live_cycle(engine, FakeSource([[row(T - 5, TX1, W1), row(T - 999, TX0, W1)]]), settings, now=T)
     later = [[row(T + 60, TX2, W1), row(T + 50, TX3, W1)], [row(T - 999, TX0, W1)]]
     with pytest.raises(ApiError): run_live_cycle(engine, FakeSource(later, fail_on_call=1), settings, now=T + 61)
-    assert covered_until(engine) == T
+    assert covered_until(engine) == T - 5
     run_live_cycle(engine, FakeSource(later), settings, now=T + 62)
     assert covered_until(engine) == T + 60 and count(engine, "trades") == 3
+
+def test_empty_feed_keeps_watermark_and_records_no_lag(engine, clean_db):
+    set_ingest_state(engine, "live", covered_until=T - 100)
+    run_live_cycle(engine, FakeSource([[]]), settings, now=T)
+    assert covered_until(engine) == T - 100
+    assert fetch_all(engine, "SELECT ok, stats->>'lag_seconds' FROM job_runs") == [(True, None)]
+
+def test_lagging_feed_is_not_skipped(engine, clean_db):
+    # first start at T while the feed's newest row is 20 minutes old
+    run_live_cycle(engine, FakeSource([[row(T - 1200, TX1, W1)], [row(T - 5000, TX0, W1)]]), settings, now=T)
+    assert covered_until(engine) == T - 1200
+    run_live_cycle(engine, FakeSource([[row(T - 1100, TX2, W1), row(T - 1200, TX1, W1)], [row(T - 5000, TX0, W1)]]), settings, now=T + 30)
+    assert count(engine, "trades") == 2                       # TX1 (inside the overlap) and TX2
+
+def test_endless_empty_pages_raise(engine, clean_db):
+    with pytest.raises(RuntimeError): run_walk(engine, FakeSource([[]] * 40 + [[row(T, TX1, W1)]]), stream="backfill", stop_ts=0)
 
 def test_live_cycle_writes_job_run_with_stats(engine, clean_db):
     assert fetch_all(engine, "SELECT job, ok, (stats->>'inserted')::int FROM job_runs") == [("ingest_live", True, 1)]
@@ -609,7 +637,7 @@ Expected: FAIL (modules missing).
 
 - [ ] **Step 3: Implement `jobs.py`, `walker.py`, `runner.py` and the two CLI commands**
 
-The CLI commands build `ApiClient(settings.data_api_base, min_interval=..., max_retries=...)` and `DataApi(client, page_limit=settings.ingest_page_limit)`. `polscan ingest backfill --days N` rejects `N` below 1 or above 62; `--resume` continues the stored walk and cannot be combined with `--days`. When a backfill is started without `--resume` while a stored cursor exists, print one line saying that an unfinished walk exists and how to resume it, then start the new walk.
+The CLI commands build `ApiClient(settings.data_api_base, min_interval=..., max_retries=...)` and `DataApi(client, page_limit=settings.ingest_page_limit)`. `polscan ingest backfill --days N` (default 7) rejects `N` below 1 or above 62; `--resume` continues the stored walk and cannot be combined with `--days`. When a backfill is started without `--resume` while a stored cursor exists, print one line saying that an unfinished walk exists and how to resume it, then start the new walk.
 
 - [ ] **Step 4: Verify offline**
 

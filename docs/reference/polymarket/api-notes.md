@@ -39,6 +39,8 @@ contract as served at `https://data-api.polymarket.com/v2/openapi.json`
 
 Parameters used by this project: `limit` (max 1000), `cursor`, `taker_only`
 (default `true`; `false` adds the maker rows), `user`, `condition`.
+`filter_amount` defaults to 0.01 shares and 0 means the same, so fills
+smaller than 0.01 shares are never served.
 
 - No filter ("bare feed"): all trades on the platform, newest first, covering
   only the current month plus the previous month. `start` and `end` are ignored.
@@ -82,8 +84,8 @@ Observed on the live feed:
   (RFC 3339), `payouts`, `reporter`, `was_disputed`.
 - `GET /v2/user-stats?user=`: `join_date` (epoch seconds or `null`), `trades`
   (count of DISTINCT MARKETS, not fills), `biggest_win`, `all_time_pnl` object
-  with `realized_pnl`, `volume_usdc`, `trade_count` and more. Unknown wallet:
-  `data: null`.
+  with `realized_pnl`, `volume_usdc`, `trade_count` and more; the spec allows
+  `all_time_pnl` to be `null` for a known user. Unknown wallet: `data: null`.
 - `GET /v2/activity?user=`: user-anchored feed. `type=DEPOSIT,WITHDRAWAL` rows
   are returned only with `exclude_deposits_withdrawals=false`. Deposit rows
   carry `timestamp`, `usdc_size`, `transaction_hash` but no sender address.
