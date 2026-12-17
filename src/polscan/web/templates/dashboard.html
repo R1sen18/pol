@@ -14,7 +14,7 @@
 <table class="facts">
   <tbody>
     <tr><th>Last successful run</th><td>{{ health.last_ok_at | ts }} ({{ health.last_ok_at | ago(now) }})</td></tr>
-    <tr><th>Lag behind the feed</th><td>{% if health.lag_seconds is not none %}{{ health.lag_seconds }} s{% else %}n/a{% endif %}</td></tr>
+    <tr><th>Lag behind the feed</th><td>{% if health.lag_seconds is not none %}{{ health.lag_seconds }} s (the API caches the feed for up to 300 s, so values up to about that are normal){% else %}n/a{% endif %}</td></tr>
     <tr><th>Mixed transactions (24 h)</th><td class="num">{{ health.mixed_tx_24h }}</td></tr>
     <tr><th>Unpaired transactions (24 h)</th><td class="num">{{ health.unpaired_tx_24h }}</td></tr>
   </tbody>
