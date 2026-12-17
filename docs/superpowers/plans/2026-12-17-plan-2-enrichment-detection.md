@@ -148,9 +148,10 @@ git add -A && git commit -m "Add readers for tokens, resolutions, user stats, de
 - Consumes: `markets.last_trade_ts`, which `store_batch` of plan 1 keeps as the greatest trade timestamp of the market.
 - Produces: `enrich_markets(conn: Connection, gamma: GammaApi, now: datetime, *, limit: int = 500) -> int`. Due: `meta_fetched_at IS NULL`; or `meta_fetched_at <= now - 24 hours` and the market is unknown to Gamma so far (`gamma_market_id IS NULL`) or still unresolved (`resolved_at IS NULL`) with `last_trade_ts >= now - 30 days`. The daily refresh keeps `end_date`, `closed_time`, volume and tags current until resolution. Stores every `GammaMarket` field, replaces the market's rows in `market_tags` (upserting `tags`), sets `meta_fetched_at = now` on every market it asked about, found or not. Returns the number of markets found.
 - Produces: `enrich_resolutions(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 1000) -> int`. Due tokens: `resolved = false`, the market's `condition_id` matches `^0x[0-9a-f]{64}$` (combo markets with 64-character ids are unknown to `/v2/tokens` and `/v2/resolutions` and are never polled), market `last_trade_ts >= now - 30 days`, and `resolution_checked_at IS NULL OR resolution_checked_at <= now - interval`, where interval is 10 minutes when `end_date IS NULL OR end_date <= now + 1 day`, else 6 hours; oldest check first. Calls `get_tokens`, then `get_resolutions` for the markets that became resolved. A token becomes resolved only when its `TokenInfo` has `resolved` true and a `final_price` that is not `None`; in every other case (row missing, `resolved` false, or `resolved` true without a price) the token row is left as it is, `resolved` stays false and the token is polled again after the interval. `/v2/resolutions` can report a condition as resolved minutes before `/v2/tokens` does, so only the token row decides. Sets `tokens.resolved`, `final_price`, `resolved_recorded_at = now` (only on the change to resolved), `markets.resolution_checked_at = now` (on every market asked about, changed or not), and for the markets that became resolved `markets.resolution_status` and `markets.resolved_at`. `markets.resolved_at` is `ResolutionInfo.resolved_at` when the reader returned one (it already falls back to the row's last update for `v1_ctf` markets, see Task 1); only when the row is missing or carries no time, and only while `markets.resolved_at IS NULL`, it is `closed_time`, else `now`. A stored `resolved_at` is never replaced by one of these two fallbacks (the tokens of one market can become resolved in different runs). Returns the number of tokens newly resolved.
+- Both functions (added while implementing, on the coordinator's robustness rule): work in batches of one request each (90 markets; whole markets up to 50 tokens) in the stable order of the due query, each batch inside a savepoint. A batch that raises is rolled back to its savepoint and logged, its markets still get `meta_fetched_at` / `resolution_checked_at = now` (so it is not selected again at once), the other batches run, and the first error is raised at the end so that `job_run` records the failure. The caller (Task 8) must therefore commit the step's transaction even when the step raises, or the marks are lost. `enrich_resolutions` does not split a market's tokens at the `limit` (unless one market alone exceeds it). Empty Gamma `title`, `slug`, `event_slug` and a `null` `resolution_status` do not overwrite stored values; a market that becomes resolved without a `/v2/resolutions` row gets `resolution_status` `resolved` unless it already has one.
 - Produces (tests): `FakeGamma(markets: list[GammaMarket], tags: dict[int, list[Tag]])` and `FakeDataApi(tokens=..., resolutions=..., stats=..., deposits=...)` implementing the methods of Task 1 from in-memory data and recording their arguments in `market_calls`, `tag_calls`, `token_calls`, `resolution_calls`, `stats_calls`, `deposit_calls` (one list entry per call). Builders with defaults for every other field: `gm(condition_id, **overrides) -> GammaMarket`, `ti(token_id, condition_id, **overrides) -> TokenInfo`. Constants and query helpers (`NOW`, `HOUR`, `C1`, `W1`, `one`, `all_rows`, ...) come from `tests/helpers.py` of plan 1; `NOW` is a `datetime` there.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/enrich/test_markets.py
@@ -171,7 +172,6 @@ def test_market_unknown_to_gamma_is_marked_and_not_retried_for_a_day(conn):
     assert len(gamma.market_calls) == 2
     assert one(conn, "SELECT title FROM markets") == ("From feed",)
 
-# tests/enrich/test_resolutions.py
 def test_unresolved_market_metadata_is_refreshed_daily(conn):
     add_market(conn, condition_id=C1, gamma_market_id=5, meta_fetched_at=NOW - 25 * HOUR, last_trade_ts=NOW)
     add_market(conn, condition_id=C2, gamma_market_id=6, meta_fetched_at=NOW - 25 * HOUR, last_trade_ts=NOW, resolved_at=NOW - HOUR)
@@ -179,6 +179,7 @@ def test_unresolved_market_metadata_is_refreshed_daily(conn):
     enrich_markets(conn, gamma, NOW)
     assert gamma.market_calls == [[C1]]
 
+# tests/enrich/test_resolutions.py
 def test_marks_token_resolved_once(conn):
     m = add_market(conn, condition_id=C1, end_date=NOW - HOUR, last_trade_ts=NOW - HOUR)
     t = add_token(conn, m, token_id=11)
@@ -207,19 +208,19 @@ def test_fallback_time_does_not_replace_a_stored_resolved_at(conn): ...
     # second token of a market whose resolved_at is stored resolves later, resolutions=[]: resolved_at unchanged
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `uv run pytest tests/enrich -v`
 Expected: FAIL (modules missing).
 
-- [ ] **Step 3: Implement both functions**
+- [x] **Step 3: Implement both functions**
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 Run: `make check`
 Expected: all pass.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add market metadata and resolution enrichment"
