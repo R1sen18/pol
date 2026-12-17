@@ -506,6 +506,8 @@ git add -A && git commit -m "Add abnormally successful wallet detector"
   - Pair (different wallets, fills at least `wash_pair_min_fills`, cash at least `wash_pair_min_cash`, and the pair's cash divided by each wallet's total paired cash that day at least `wash_pair_min_share`; a wallet's total is the sum over all `pair_daily` rows of that day containing it, self-trade rows counted once): `detector="wash_pair"`, `min_share` is the smaller of the two shares.
   - Both: `dedup_key=f"{wallet_lo}:{wallet_hi}:{day}"`, `wallet_id=wallet_lo`, `related_wallet_id=wallet_hi`, `window_day=day`, `market_id` is the market with the most cash for the pair that day, features `n_fills`, `cash`, `share_lo`, `share_hi`, `markets`.
   - A pair that already has a `wash_self` or `wash_pair` signal for the day stays a candidate; when it no longer meets the conditions it is scored 0 (deleted while `new`, kept with severity `low` once reviewed).
+  - A candidate that does not meet the conditions and has no stored signal is counted in `candidates` and `evaluated` but is not passed to `upsert_signals` (the store reads one row for every signal below its minimum score, and most candidates fail the share condition).
+  - The rule looks at concentration only: `pair_daily` holds no trade direction, so a buyer and a seller who simply trade a lot with each other and with nobody else that day meet it too (spec section 9).
 
 - [x] **Step 1: Write the failing tests**
 

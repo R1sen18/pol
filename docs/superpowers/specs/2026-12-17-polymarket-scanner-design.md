@@ -352,6 +352,12 @@ lists page by keyset, 50 rows.
   `user=` reads, but separate accounts are not linked in version 1.
 - Detector defaults are heuristics. Expect false positives, especially market
   makers and fast traders on short crypto markets in the `skill` detector.
+- The `wash_pair` rule measures concentration, not round trips: `pair_daily`
+  stores no trade direction, so two wallets that trade mostly with each
+  other on a day are flagged even when one only buys and the other only
+  sells. Example: one order that takes 20 or more resting orders of a single
+  maker in a thin market, when neither wallet has other sizeable fills that
+  day. Check the direction of the trades on the signal page.
 - The API is public but governed by Polymarket's terms of service. This tool
   only reads; the owner is responsible for how the results are used.
 

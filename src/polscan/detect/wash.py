@@ -15,7 +15,13 @@ from decimal import Decimal
 from sqlalchemy import Connection, text
 
 from polscan.detect.config import DetectSettings
-from polscan.detect.signals import DetectorResult, Signal, round_half_up, upsert_signals
+from polscan.detect.signals import (
+    STORE_MIN_SCORE,
+    DetectorResult,
+    Signal,
+    round_half_up,
+    upsert_signals,
+)
 
 SELF_BASE_POINTS = 60
 SELF_CASH_POINTS = 40
@@ -66,7 +72,9 @@ _CANDIDATES_SQL = text(
         FROM candidate_wallets w
     )
     SELECT p.wallet_lo, p.wallet_hi, p.n_fills, p.cash, p.markets, p.market_id,
-           t_lo.total AS total_lo, t_hi.total AS total_hi
+           t_lo.total AS total_lo, t_hi.total AS total_hi,
+           EXISTS (SELECT 1 FROM known k
+                   WHERE k.lo = p.wallet_lo AND k.hi = p.wallet_hi) AS known
     FROM pairs p
     JOIN totals t_lo ON t_lo.wallet_id = p.wallet_lo
     JOIN totals t_hi ON t_hi.wallet_id = p.wallet_hi
@@ -85,6 +93,7 @@ class _Pair:
     market_id: int
     total_lo: Decimal
     total_hi: Decimal
+    known: bool
 
 
 def score_wash_self(cash: Decimal, cfg: DetectSettings) -> int:
@@ -115,13 +124,14 @@ def _evaluate(p: _Pair, cfg: DetectSettings, day: date) -> Signal:
     share_lo = _share(p.cash, p.total_lo)
     share_hi = _share(p.cash, p.total_hi)
     market_word = "market" if p.markets == 1 else "markets"
+    fill_word = "fill" if p.n_fills == 1 else "fills"
     if p.wallet_lo == p.wallet_hi:
         detector = "wash_self"
         qualifies = p.cash >= cfg.wash_self_min_cash
         score = score_wash_self(p.cash, cfg) if qualifies else 0
         reasons = [
-            f"Wallet was on both sides of {p.n_fills} fills worth {p.cash:,.2f} USD on {day}"
-            f" in {p.markets} {market_word}",
+            f"Wallet was on both sides of {p.n_fills} {fill_word} worth {p.cash:,.2f} USD"
+            f" on {day} in {p.markets} {market_word}",
             f"These fills were {share_lo:.2f} of the wallet's paired cash that day",
         ]
     else:
@@ -134,7 +144,7 @@ def _evaluate(p: _Pair, cfg: DetectSettings, day: date) -> Signal:
         )
         score = score_wash_pair(min_share, p.cash, cfg) if qualifies else 0
         reasons = [
-            f"The two wallets were on opposite sides of {p.n_fills} fills worth"
+            f"The two wallets were on opposite sides of {p.n_fills} {fill_word} worth"
             f" {p.cash:,.2f} USD on {day} in {p.markets} {market_word}",
             f"These fills were {share_lo:.2f} of the first wallet's paired cash that day"
             f" and {share_hi:.2f} of the second wallet's",
@@ -170,6 +180,9 @@ def run_wash(conn: Connection, cfg: DetectSettings, day: date, now: datetime) ->
         },
     ).all()
     pairs = [_Pair(**r._mapping) for r in rows]
-    signals = [_evaluate(p, cfg, day) for p in pairs]
+    evaluated = [(p, _evaluate(p, cfg, day)) for p in pairs]
+    # Most candidates fail the share condition. The store reads one row for every signal below
+    # its minimum score, so it gets those only when a signal is stored for the pair.
+    signals = [s for p, s in evaluated if s.score >= STORE_MIN_SCORE or p.known]
     counts = upsert_signals(conn, signals, now)
-    return DetectorResult(candidates=len(pairs), evaluated=len(signals), signals=counts)
+    return DetectorResult(candidates=len(pairs), evaluated=len(evaluated), signals=counts)

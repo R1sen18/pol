@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 from factories import add_market, add_pair_daily, add_wallet
 from helpers import DAY, HOUR, NOW, all_rows, one
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from polscan.detect.config import DetectSettings
 from polscan.detect.wash import run_wash, score_wash_pair, score_wash_self
@@ -218,3 +218,97 @@ def test_pair_that_no_longer_qualifies_is_scored_zero(conn, status, expected):
     result = run_wash(conn, CFG, D, NOW + HOUR)
     assert result.candidates == 1
     assert all_rows(conn, "SELECT severity, score FROM signals") == expected
+
+
+def test_minimums_are_inclusive_and_apply_to_the_sum_over_markets(conn):
+    # A-B: 10 fills and 2500 cash in each of two markets, exactly 20 fills and 5000 cash together.
+    # C-C: 400 and 600 cash in two markets, exactly 1000 together.
+    a, b, c = wallets(conn, 3)
+    m1, m2 = add_market(conn), add_market(conn)
+    pair(conn, a, b, m1, 10, "2500")
+    pair(conn, a, b, m2, 10, "2500")
+    pair(conn, c, c, m1, 1, "400")
+    pair(conn, c, c, m2, 1, "600")
+    assert run_wash(conn, CFG, D, NOW).candidates == 2
+    assert stored(conn) == [
+        ("wash_pair", f"{a}:{b}:{D}", a, b, 78),  # 50 + 25 + 2.5
+        ("wash_self", f"{c}:{c}:{D}", c, c, 62),  # 60 + 2
+    ]
+
+
+def test_reasons_state_the_numbers_in_neutral_words(conn):
+    a, b, c = wallets(conn, 3)
+    m1, m2 = add_market(conn), add_market(conn)
+    pair(conn, a, b, m1, 20, "9000.5")
+    pair(conn, a, b, m2, 10, "3000")
+    pair(conn, a, c, m1, 2, "500")
+    pair(conn, c, c, m1, 1, "1234.5")
+    run_wash(conn, CFG, D, NOW)
+    reasons = dict(all_rows(conn, "SELECT detector, reasons FROM signals"))
+    assert reasons == {
+        "wash_pair": [
+            "The two wallets were on opposite sides of 30 fills worth 12,000.50 USD"
+            " on 2026-12-15 in 2 markets",
+            "These fills were 0.96 of the first wallet's paired cash that day"
+            " and 1.00 of the second wallet's",
+        ],
+        "wash_self": [
+            "Wallet was on both sides of 1 fill worth 1,234.50 USD on 2026-12-15 in 1 market",
+            "These fills were 0.71 of the wallet's paired cash that day",
+        ],
+    }
+    words = " ".join(line for lines in reasons.values() for line in lines).lower()
+    for banned in ("fraud", "insider", "manipulat", "suspicious", "cheat"):
+        assert banned not in words
+
+
+def test_candidates_that_do_not_qualify_and_have_no_signal_are_not_sent_to_the_store(conn):
+    # Ten candidate pairs of a market maker, none qualifies: the candidate query is the only
+    # statement of the run (the store would read one row per signal it is given).
+    mm = add_wallet(conn)
+    market = add_market(conn)
+    for other in wallets(conn, 10):
+        pair(conn, mm, other, market, 30, "12000")
+    statements = []
+
+    def record(conn_, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(conn, "before_cursor_execute", record)
+    try:
+        result = run_wash(conn, CFG, D, NOW)
+    finally:
+        event.remove(conn, "before_cursor_execute", record)
+    assert (result.candidates, result.evaluated) == (10, 10)
+    assert len(statements) == 1
+
+
+def test_totals_count_only_the_rows_of_that_day(conn):
+    # A and B trade 6000 with each other on D. Rows of the day before and the day after, with
+    # A and B as the lower and as the higher wallet id, must not lower the shares of D.
+    c, a, b, e = wallets(conn, 4)
+    market = add_market(conn)
+    pair(conn, a, b, market, 20, "6000")
+    pair(conn, a, e, market, 2, "9000", day=D - DAY)
+    pair(conn, b, e, market, 2, "9000", day=D + DAY)
+    pair(conn, c, a, market, 2, "9000", day=D + DAY)
+    pair(conn, c, b, market, 2, "9000", day=D - DAY)
+    run_wash(conn, CFG, D, NOW)
+    assert one(conn, "SELECT features->>'share_lo', features->>'share_hi', score FROM signals") == (
+        "1.0000",
+        "1.0000",
+        78,
+    )
+
+
+def test_stored_signal_is_removed_when_the_pair_is_below_a_raised_minimum(conn):
+    a, b = wallets(conn, 2)
+    pair(conn, a, b, add_market(conn), 30, "12000")
+    pair(conn, a, a, add_market(conn), 3, "4000")
+    assert run_wash(conn, CFG, D, NOW).signals.created == 2
+    stricter = CFG.model_copy(
+        update={"wash_pair_min_fills": 40, "wash_self_min_cash": Decimal("5000")}
+    )
+    result = run_wash(conn, stricter, D, NOW + HOUR)
+    assert (result.candidates, result.signals.deleted) == (2, 2)
+    assert stored(conn) == []
