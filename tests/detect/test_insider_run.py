@@ -13,7 +13,7 @@ from helpers import DAY, HOUR, MIN, NOW, all_rows, one
 from sqlalchemy import text
 
 from polscan.detect.config import DetectSettings
-from polscan.detect.insider import run_insider
+from polscan.detect.insider import STATS_COMMIT_LAG, run_insider
 
 CFG = DetectSettings(_env_file=None)
 OLD = NOW - 10 * DAY  # a change time long before `since`
@@ -155,6 +155,70 @@ def test_pending_request_is_not_moved_to_the_back_of_the_queue(conn):
     assert one(conn, "SELECT stats_requested_at FROM wallets") == (NOW - HOUR,)
 
 
+def test_fulfilled_request_with_stale_stats_is_requested_again(conn):
+    older = _wallet(conn, stats_fetched_at=NOW - 25 * HOUR, stats_requested_at=NOW - 26 * HOUR)
+    equal = _wallet(conn, stats_fetched_at=NOW - 25 * HOUR, stats_requested_at=NOW - 25 * HOUR)
+    _position(conn, older)
+    _position(conn, equal)
+    assert run_insider(conn, CFG, NOW, since=None).waiting == 2
+    assert all_rows(conn, "SELECT DISTINCT stats_requested_at FROM wallets") == [(NOW,)]
+
+
+def test_two_waiting_positions_of_one_wallet(conn):
+    w = _wallet(conn, stats_fetched_at=None)
+    _position(conn, w)
+    _position(conn, w)
+    result = run_insider(conn, CFG, NOW, since=None)
+    assert (result.candidates, result.waiting, result.evaluated) == (2, 2, 0)
+    assert one(conn, "SELECT stats_requested_at FROM wallets") == (NOW,)
+
+
+def test_waiting_candidate_is_evaluated_once_its_stats_arrive(conn):
+    # the three loops together: the position was written long ago, the wallet has no statistics
+    w = _wallet(conn, stats_fetched_at=None, join_date=None, distinct_markets=None)
+    _position(conn, w)
+    first = run_insider(conn, CFG, NOW, since=None)
+    assert (first.waiting, first.evaluated) == (1, 0)
+    # the next run (since = start of this one minus 60 seconds) does not see it: nothing changed
+    idle = run_insider(conn, CFG, NOW + 5 * MIN, since=NOW - MIN)
+    assert (idle.candidates, idle.waiting) == (0, 0)
+    assert one(conn, "SELECT stats_requested_at FROM wallets") == (NOW,)
+    # enrichment answers the request
+    conn.execute(
+        text(
+            "UPDATE wallets SET stats_fetched_at = :ts, join_date = :joined, distinct_markets = 1"
+        ),
+        {"ts": NOW + 6 * MIN, "joined": NOW - 12 * HOUR},
+    )
+    result = run_insider(conn, CFG, NOW + 10 * MIN, since=NOW + 4 * MIN)
+    assert (result.candidates, result.waiting, result.evaluated) == (1, 0, 1)
+    assert result.signals.created == 1
+    assert one(conn, "SELECT stats_requested_at FROM wallets") == (NOW,)
+
+
+def test_statistics_committed_late_are_still_picked_up(conn):
+    # Enrichment stamps stats_fetched_at before its HTTP calls and commits after them, so a
+    # stamp may be older than `since` when it becomes visible.
+    since = NOW - HOUR
+    late = _wallet(conn, stats_fetched_at=since - STATS_COMMIT_LAG)
+    _position(conn, late)
+    too_old = _wallet(conn, stats_fetched_at=since - STATS_COMMIT_LAG - MIN)
+    _position(conn, too_old)
+    result = run_insider(conn, CFG, NOW, since=since)
+    assert (result.candidates, result.evaluated) == (1, 1)
+    assert one(conn, "SELECT wallet_id FROM signals") == (late,)
+
+
+def test_wallet_marked_fetched_without_statistics_is_evaluated(conn):
+    # a failed or empty statistics fetch sets only stats_fetched_at; no first trade time either
+    w = _wallet(conn, join_date=None, distinct_markets=None, first_trade_ts=None)
+    _position(conn, w)
+    result = run_insider(conn, CFG, NOW, since=None)
+    assert (result.waiting, result.evaluated) == (0, 1)
+    f = one(conn, "SELECT features FROM signals")[0]
+    assert (f["wallet_origin_ts"], f["distinct_markets"]) == (NOW.isoformat(), 1)
+
+
 def test_unknown_wallet_uses_fallbacks(conn):
     w = _wallet(conn, join_date=None, distinct_markets=None, first_trade_ts=NOW - 2 * DAY)
     _position(conn, w)
@@ -191,7 +255,9 @@ def test_minimum_net_cash_is_a_candidate(conn):
 def test_position_sold_below_minimum_loses_its_unreviewed_signal(conn):
     w = _wallet(conn)
     _, t = _position(conn, w, net=Decimal("100"))
-    add_signal(conn, w, detector="insider", dedup_key=f"{w}:{t}", score=80, severity="high")
+    add_signal(
+        conn, w, detector="insider", dedup_key=f"{w}:{t}", token_id=t, score=80, severity="high"
+    )
     result = run_insider(conn, CFG, NOW, since=None)
     assert (result.candidates, result.evaluated, result.signals.deleted) == (1, 1, 1)
     assert one(conn, "SELECT count(*) FROM signals") == (0,)
@@ -205,6 +271,7 @@ def test_position_sold_below_minimum_keeps_a_reviewed_signal_as_low(conn):
         w,
         detector="insider",
         dedup_key=f"{w}:{t}",
+        token_id=t,
         score=80,
         severity="high",
         status="watching",
@@ -220,7 +287,7 @@ def test_position_sold_below_minimum_keeps_a_reviewed_signal_as_low(conn):
 def test_signals_of_other_detectors_do_not_make_candidates(conn):
     w = _wallet(conn)
     _, t = _position(conn, w, net=Decimal("100"))
-    add_signal(conn, w, detector="skill", dedup_key=f"{w}:{t}")
+    add_signal(conn, w, detector="skill", dedup_key=f"{w}:{t}", token_id=t)
     assert run_insider(conn, CFG, NOW, since=None).candidates == 0
 
 
@@ -269,3 +336,51 @@ def test_lost_position_is_not_stored(conn):
     result = run_insider(conn, CFG, NOW, since=None)
     assert (result.evaluated, result.signals.created) == (1, 0)
     assert one(conn, "SELECT count(*) FROM signals") == (0,)
+
+
+def test_lost_position_loses_its_unreviewed_signal(conn):
+    w = _wallet(conn)
+    _, t = _position(conn, w)
+    add_signal(
+        conn, w, detector="insider", dedup_key=f"{w}:{t}", token_id=t, score=90, severity="high"
+    )
+    conn.execute(text("UPDATE tokens SET final_price = 0 WHERE id = :t"), {"t": t})
+    result = run_insider(conn, CFG, NOW, since=None)
+    assert (result.evaluated, result.signals.deleted) == (1, 1)
+    assert one(conn, "SELECT count(*) FROM signals") == (0,)
+
+
+def test_lost_position_keeps_a_reviewed_signal_as_low(conn):
+    w = _wallet(conn)
+    _, t = _position(conn, w)
+    add_signal(
+        conn,
+        w,
+        detector="insider",
+        dedup_key=f"{w}:{t}",
+        token_id=t,
+        score=90,
+        severity="high",
+        status="escalated",
+        note="checked",
+    )
+    conn.execute(text("UPDATE tokens SET final_price = 0 WHERE id = :t"), {"t": t})
+    result = run_insider(conn, CFG, NOW, since=None)
+    assert (result.signals.updated, result.signals.deleted) == (1, 0)
+    # 90 points without deposits, times 0.25, rounded half up
+    assert one(conn, "SELECT score, severity, outcome, status, note FROM signals") == (
+        23,
+        "low",
+        "lost",
+        "escalated",
+        "checked",
+    )
+
+
+def test_insider_signal_with_a_foreign_key_format_does_not_stop_the_run(conn):
+    w = _wallet(conn)
+    _position(conn, w)
+    add_signal(conn, add_wallet(conn), detector="insider", dedup_key="not-a-position")
+    result = run_insider(conn, CFG, NOW, since=None)
+    assert (result.candidates, result.signals.created) == (1, 1)
+    assert run_insider(conn, CFG, NOW + MIN, since=NOW - HOUR).candidates == 1

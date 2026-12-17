@@ -372,6 +372,11 @@ lists page by keyset, 50 rows.
   19 wins at 0.999 plus one win at 0.05 give z = 3.8 for an outcome with
   probability 0.05. The reasons show wins, positions and expected wins, so a
   reviewer can recognize these patterns.
+- The insider detector's wallet features are approximations: `distinct_markets`
+  is the wallet's count when its statistics were last fetched, not at the time
+  of the trade, and for a wallet without statistics (unknown to the API, or a
+  failed fetch) the wallet age counts from the first trade the scanner has
+  seen, so such a wallet can look younger than it is.
 - The API is public but governed by Polymarket's terms of service. This tool
   only reads; the owner is responsible for how the results are used.
 

@@ -18,16 +18,29 @@ from polscan.detect.signals import DetectorResult, Signal, round_half_up, upsert
 DETECTOR = "insider"
 MAX_SCORE = 100
 
+# Enrichment stamps `stats_fetched_at` with the time its transaction starts and commits after
+# the HTTP calls of up to 20 wallets, so a stamp can be older than `since` when it becomes
+# visible. The statistics branch of the candidate query looks back this much further; a
+# candidate evaluated twice gets the same result.
+STATS_COMMIT_LAG = timedelta(minutes=15)
+
 # Provided by Task 3 as `polscan.enrich.wallets.STATS_MAX_AGE` and `request_wallet_stats`.
 # Task 3 is built in parallel and not on this branch; replace both with that import on merge.
 STATS_MAX_AGE = timedelta(hours=24)
 
 
 def request_wallet_stats(conn: Connection, wallet_ids: Sequence[int], now: datetime) -> None:
-    """Set `stats_requested_at = now` (stand-in for `polscan.enrich.wallets`, see above)."""
+    """Set `stats_requested_at = now` for the wallets without a pending request.
+
+    Stand-in for `polscan.enrich.wallets`, see above. A pending request keeps its time, so a
+    wallet that is a candidate on every run keeps its place in the enrichment queue.
+    """
     if wallet_ids:
         conn.execute(
-            text("UPDATE wallets SET stats_requested_at = :now WHERE id = ANY(:ids)"),
+            text(
+                "UPDATE wallets SET stats_requested_at = :now WHERE id = ANY(:ids) "
+                "AND (stats_requested_at IS NULL OR stats_fetched_at >= stats_requested_at)"
+            ),
             {"now": now, "ids": list(wallet_ids)},
         )
 
@@ -141,6 +154,7 @@ def score_insider(x: InsiderInput, cfg: DetectSettings) -> InsiderScore:
 # Candidate keys. With `since`, only rows changed since then, through any of the three paths
 # (the row itself, its token's resolution, its wallet's statistics); each branch starts from
 # an indexed or small set and reaches wallet_token_stats by its primary key or token index.
+# The statistics branch looks back STATS_COMMIT_LAG further than the other two.
 _CHANGED_SINCE = """
 changed AS (
     SELECT wallet_id, token_id FROM wallet_token_stats WHERE updated_at >= :since
@@ -151,7 +165,7 @@ changed AS (
     UNION
     SELECT s.wallet_id, s.token_id
     FROM wallets w JOIN wallet_token_stats s ON s.wallet_id = w.id
-    WHERE w.stats_fetched_at >= :since
+    WHERE w.stats_fetched_at >= :stats_since
 ),
 cand AS (
     SELECT c.wallet_id, c.token_id
@@ -175,11 +189,19 @@ cand AS (
 
 _SELECT = """
 WITH signalled AS (
-    SELECT CAST(split_part(dedup_key, ':', 1) AS bigint) AS wallet_id,
-           CAST(split_part(dedup_key, ':', 2) AS bigint) AS token_id
-    FROM signals WHERE detector = :detector
+    SELECT wallet_id, token_id FROM signals WHERE detector = :detector AND token_id IS NOT NULL
 ),
-{cand}
+{cand},
+own_markets AS (
+    -- fallback for wallets without `distinct_markets`: once per wallet, not once per candidate
+    SELECT s2.wallet_id, CAST(count(DISTINCT k2.market_id) AS integer) AS n
+    FROM wallet_token_stats s2 JOIN tokens k2 ON k2.id = s2.token_id
+    WHERE s2.wallet_id IN (
+        SELECT c.wallet_id FROM cand c JOIN wallets w ON w.id = c.wallet_id
+        WHERE w.distinct_markets IS NULL
+    )
+    GROUP BY s2.wallet_id
+)
 SELECT q.*,
        COALESCE(q.join_date, q.first_trade_ts, q.first_fill_ts) AS wallet_origin_ts,
        CASE WHEN q.resolved_at IS NULL THEN 0 ELSE (
@@ -201,18 +223,15 @@ FROM (
     SELECT s.wallet_id, s.token_id, k.market_id,
            s.buy_cash, s.buy_shares, s.buy_cash - s.sell_cash AS net_cash,
            COALESCE(s.first_ts, s.last_ts, s.updated_at) AS first_fill_ts,
-           w.join_date, w.first_trade_ts, w.stats_fetched_at, w.stats_requested_at,
-           COALESCE(w.distinct_markets, (
-               SELECT CAST(count(DISTINCT k2.market_id) AS integer)
-               FROM wallet_token_stats s2 JOIN tokens k2 ON k2.id = s2.token_id
-               WHERE s2.wallet_id = s.wallet_id
-           )) AS distinct_markets,
+           w.join_date, w.first_trade_ts, w.stats_fetched_at,
+           COALESCE(w.distinct_markets, o.n) AS distinct_markets,
            m.resolved_at, k.final_price
     FROM cand c
     JOIN wallet_token_stats s ON s.wallet_id = c.wallet_id AND s.token_id = c.token_id
     JOIN wallets w ON w.id = s.wallet_id
     JOIN tokens k ON k.id = s.token_id
     JOIN markets m ON m.id = k.market_id
+    LEFT JOIN own_markets o ON o.wallet_id = s.wallet_id
 ) q
 ORDER BY q.wallet_id, q.token_id
 """
@@ -230,12 +249,6 @@ def _stats_fresh(fetched_at: datetime | None, now: datetime) -> bool:
     return fetched_at is not None and fetched_at >= now - STATS_MAX_AGE
 
 
-def _request_pending(r) -> bool:
-    return r.stats_requested_at is not None and (
-        r.stats_fetched_at is None or r.stats_fetched_at < r.stats_requested_at
-    )
-
-
 def run_insider(
     conn: Connection, cfg: DetectSettings, now: datetime, since: datetime | None
 ) -> DetectorResult:
@@ -251,17 +264,17 @@ def run_insider(
     }
     if since is not None:
         params["since"] = since
+        params["stats_since"] = since - STATS_COMMIT_LAG
     rows = conn.execute(text(sql), params).all()
 
     result = DetectorResult(candidates=len(rows))
-    to_request: list[int] = []
+    to_request: dict[int, None] = {}  # insertion-ordered set
     out: list[Signal] = []
     for r in rows:
         below_min = r.net_cash < cfg.insider_min_net_cash
         if not below_min and not _stats_fresh(r.stats_fetched_at, now):
             result.waiting += 1
-            if not _request_pending(r) and r.wallet_id not in to_request:
-                to_request.append(r.wallet_id)
+            to_request[r.wallet_id] = None
             continue
         x = InsiderInput(
             net_cash=r.net_cash,
@@ -303,6 +316,7 @@ def run_insider(
         )
         result.evaluated += 1
 
-    request_wallet_stats(conn, to_request, now)
+    if to_request:
+        request_wallet_stats(conn, list(to_request), now)
     result.signals = upsert_signals(conn, out, now)
     return result
