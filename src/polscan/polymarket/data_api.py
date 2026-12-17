@@ -1,5 +1,6 @@
 """Reader for the Polymarket Data API v2."""
 
+import logging
 import re
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
@@ -20,6 +21,8 @@ TOKENS_PER_REQUEST = 50
 RESOLUTIONS_PER_REQUEST = 20
 # /v2/resolutions answers 400 for a whole batch that holds another form (0x + 62 hex).
 RESOLVABLE_CONDITION_ID = re.compile(r"^0x[0-9a-f]{64}$")
+
+logger = logging.getLogger(__name__)
 
 
 def _decimal(value: Any) -> Decimal:
@@ -61,6 +64,21 @@ def _epoch(value: Any) -> datetime | None:
     if value is None:
         return None
     return datetime.fromtimestamp(int(value), UTC)
+
+
+def _resolved_at(raw: dict[str, Any]) -> datetime | None:
+    """`resolved_at`, else the last lifecycle change of a row whose status is resolved.
+
+    `v1_ctf` conditions never carry `resolved_at` and polymarket-v2 conditions lack it
+    at times; `last_update_timestamp` (RFC 3339, or epoch seconds as a string on
+    `v1_ctf` rows) then holds the time of the resolution.
+    """
+    value = raw.get("resolved_at")
+    if not value and raw.get("status") == "resolved":
+        value = raw.get("last_update_timestamp")
+    if value is not None and str(value).isdigit():
+        return _epoch(value)
+    return parse_datetime(value)
 
 
 def batched(items: Sequence[str], size: int) -> Iterator[list[str]]:
@@ -143,7 +161,7 @@ class DataApi:
                     ResolutionInfo(
                         condition_id=raw["condition_id"].lower(),
                         status=raw["status"],
-                        resolved_at=parse_datetime(raw.get("resolved_at")),
+                        resolved_at=_resolved_at(raw),
                     )
                 )
         return result
@@ -163,14 +181,19 @@ class DataApi:
         )
 
     def get_deposits(self, address: str, *, max_pages: int = 5) -> list[Deposit]:
-        """The wallet's deposits over its full history, following at most `max_pages` pages."""
+        """The wallet's deposits, newest first, one per transaction.
+
+        The feed serves several DEPOSIT rows for one transaction at times; their
+        amounts are summed. At most `max_pages` pages of 1000 rows are read; older
+        rows are left out and a warning is logged.
+        """
         filters = [
             ("user", address),
             ("type", "DEPOSIT"),
             ("exclude_deposits_withdrawals", "false"),
             ("start", "1"),
         ]
-        result: list[Deposit] = []
+        result: dict[str, Deposit] = {}
         cursor: str | None = None
         for _ in range(max_pages):
             extra = [("limit", "1000")] if cursor is None else [("cursor", cursor)]
@@ -178,14 +201,21 @@ class DataApi:
             for raw in body.get("data") or []:
                 if raw.get("type") != "DEPOSIT":
                     continue
-                result.append(
-                    Deposit(
-                        transaction_hash=raw["transaction_hash"].lower(),
-                        ts=datetime.fromtimestamp(int(raw["timestamp"]), UTC),
-                        usdc=_decimal(raw["usdc_size"]),
-                    )
+                tx = raw["transaction_hash"].lower()
+                usdc = _decimal(raw["usdc_size"])
+                seen = result.get(tx)
+                result[tx] = Deposit(
+                    transaction_hash=tx,
+                    ts=datetime.fromtimestamp(int(raw["timestamp"]), UTC),
+                    usdc=usdc if seen is None else seen.usdc + usdc,
                 )
             cursor = (body.get("pagination") or {}).get("next_cursor")
             if not cursor:
                 break
-        return result
+        else:
+            logger.warning(
+                "deposits of %s cut off after %d pages; older rows were not read",
+                address,
+                max_pages,
+            )
+        return list(result.values())

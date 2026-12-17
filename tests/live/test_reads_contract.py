@@ -48,3 +48,22 @@ def test_events_keyset_accepts_several_ids(tokens, gamma):
 
 def test_unknown_wallet_has_no_user_stats(data_api):
     assert data_api.get_user_stats("0x" + "0" * 39 + "1") is None
+
+
+def test_markets_keyset_lists_at_most_one_market_per_condition_id(tokens, gamma):
+    # get_markets sends 90 ids with limit=100, so it relies on one market per id.
+    condition_ids = list(dict.fromkeys(t.condition_id for t in tokens))
+    markets = gamma.get_markets(condition_ids)
+    assert markets, "Gamma listed none of the conditions of the live feed sample"
+    listed = [m.condition_id for m in markets]
+    assert len(listed) == len(set(listed)) and set(listed) <= set(condition_ids)
+
+
+def test_resolved_conditions_have_a_resolution_time(data_api, gamma):
+    # v1_ctf rows carry no `resolved_at`; the reader then uses `last_update_timestamp`.
+    params = [("closed", "true"), ("order", "closedTime"), ("ascending", "false")]
+    closed = gamma.client.get_json("/markets/keyset", [*params, ("limit", "100")])["markets"]
+    condition_ids = [m["conditionId"].lower() for m in closed if m.get("conditionId")]
+    resolved = [r for r in data_api.get_resolutions(condition_ids) if r.status == "resolved"]
+    assert resolved, "none of the newest closed markets is reported as resolved"
+    assert all(r.resolved_at is not None and r.resolved_at.tzinfo is not None for r in resolved)

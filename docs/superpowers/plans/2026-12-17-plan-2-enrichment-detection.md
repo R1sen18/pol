@@ -49,11 +49,11 @@
   - `Tag(id: int, label: str, slug: str)`
 - Produces on `DataApi`:
   - `get_tokens(self, token_ids: Sequence[str]) -> list[TokenInfo]`: `GET /tokens?token_id=<csv>`, 50 ids per request. The live API sends `final_price` as a JSON string (`"0.0"`) although the OpenAPI file says number: accept both and convert through `Decimal(str(value))`. Unknown fields are ignored. Token ids the API does not return (combo markets with 64-character condition ids) are simply missing from the result.
-  - `get_resolutions(self, condition_ids: Sequence[str]) -> list[ResolutionInfo]`: `GET /resolutions?condition=<csv>`, 20 per request; ids not matching `^0x[0-9a-f]{64}$` are left out before batching.
+  - `get_resolutions(self, condition_ids: Sequence[str]) -> list[ResolutionInfo]`: `GET /resolutions?condition=<csv>`, 20 per request; ids not matching `^0x[0-9a-f]{64}$` are left out before batching. `resolved_at` is the row's `resolved_at`; a row with `status == "resolved"` that lacks it (every `v1_ctf` market, and polymarket-v2 markets at times) gets its `last_update_timestamp` instead, which is RFC 3339 or, on `v1_ctf` rows, epoch seconds as a string. Rows of any other status without `resolved_at` give `None`.
   - `get_user_stats(self, address: str) -> UserStats | None`: `GET /user-stats?user=`; `data: null` gives `None`. `distinct_markets` is the field `trades`; `realized_pnl` and `volume_usdc` come from `all_time_pnl`, which can be `null` for a known user: both are then `None`.
-  - `get_deposits(self, address: str, *, max_pages: int = 5) -> list[Deposit]`: `GET /activity` with `user`, `type=DEPOSIT`, `exclude_deposits_withdrawals=false`, `start=1`, `limit=1000`, following cursors.
+  - `get_deposits(self, address: str, *, max_pages: int = 5) -> list[Deposit]`: `GET /activity` with `user`, `type=DEPOSIT`, `exclude_deposits_withdrawals=false`, `start=1`, `limit=1000`, following cursors (the cursor request repeats the filters and replaces `limit` by `cursor`). The feed serves several DEPOSIT rows for one transaction at times: the result holds one `Deposit` per transaction hash with the summed amount, newest first, so that it fits the key of `wallet_deposits`. When `max_pages` pages do not reach the end, the older rows are left out and a warning is logged.
 - Produces `class GammaApi` with `__init__(self, client: ApiClient)`:
-  - `get_markets(self, condition_ids: Sequence[str]) -> list[GammaMarket]`: `GET /markets/keyset` with one `condition_ids` parameter per id (100 per request), `closed=any`, `limit=100`.
+  - `get_markets(self, condition_ids: Sequence[str]) -> list[GammaMarket]`: `GET /markets/keyset` with one `condition_ids` parameter per id (90 per request), `closed=any`, `limit=100`, following `next_cursor` (sent back as `after_cursor` with the same filters) until it is absent or a page is empty. 90 and not 100: 100 ids make a URL of 8168 bytes, the CDN answers `414` above 8192, and a cursor adds about 230; a page that is full names a cursor even when nothing follows.
   - `get_event_tags(self, event_ids: Sequence[int]) -> dict[int, list[Tag]]`: `GET /events/keyset` with one `id` parameter per id (50 per request), `closed=any`, `limit=100`.
 - All datetimes are timezone-aware UTC. Gamma sends two formats: `2026-12-17T20:00:00Z` and `2026-12-17 11:09:37.221319+00`; parse both.
 
@@ -102,9 +102,20 @@ def test_gamma_event_tags():
     tags = gamma.get_event_tags([event_id])
     assert all(isinstance(t, Tag) for t in tags[event_id])
 
+# added by the review of this task
+def test_resolved_at_falls_back_to_last_update_of_a_resolved_row(): ...   # epoch string, RFC 3339; other statuses stay None
+def test_resolved_at_is_preferred_over_last_update(): ...
+def test_deposits_of_one_transaction_are_summed(): ...                   # also across two pages
+def test_deposits_cut_off_by_max_pages_are_logged(caplog): ...
+def test_gamma_markets_batch_by_90(): ...
+def test_gamma_markets_follow_next_cursor_with_the_same_filters(): ...
+def test_gamma_markets_stop_on_an_empty_page_that_still_names_a_cursor(): ...
+
 # tests/live/test_reads_contract.py (@pytest.mark.live)
 def test_events_keyset_accepts_several_ids(): ...      # two ids in, two events out
 def test_tokens_returns_66_char_condition_ids(): ...
+def test_markets_keyset_lists_at_most_one_market_per_condition_id(): ...
+def test_resolved_conditions_have_a_resolution_time(): ...   # newest closed markets of Gamma, v1_ctf included
 ```
 
 - [x] **Step 3: Run to verify failure**
@@ -136,7 +147,7 @@ git add -A && git commit -m "Add readers for tokens, resolutions, user stats, de
 **Interfaces:**
 - Consumes: `markets.last_trade_ts`, which `store_batch` of plan 1 keeps as the greatest trade timestamp of the market.
 - Produces: `enrich_markets(conn: Connection, gamma: GammaApi, now: datetime, *, limit: int = 500) -> int`. Due: `meta_fetched_at IS NULL`; or `meta_fetched_at <= now - 24 hours` and the market is unknown to Gamma so far (`gamma_market_id IS NULL`) or still unresolved (`resolved_at IS NULL`) with `last_trade_ts >= now - 30 days`. The daily refresh keeps `end_date`, `closed_time`, volume and tags current until resolution. Stores every `GammaMarket` field, replaces the market's rows in `market_tags` (upserting `tags`), sets `meta_fetched_at = now` on every market it asked about, found or not. Returns the number of markets found.
-- Produces: `enrich_resolutions(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 1000) -> int`. Due tokens: `resolved = false`, the market's `condition_id` matches `^0x[0-9a-f]{64}$` (combo markets with 64-character ids are unknown to `/v2/tokens` and `/v2/resolutions` and are never polled), market `last_trade_ts >= now - 30 days`, and `resolution_checked_at IS NULL OR resolution_checked_at <= now - interval`, where interval is 10 minutes when `end_date IS NULL OR end_date <= now + 1 day`, else 6 hours; oldest check first. Calls `get_tokens`, then `get_resolutions` for the markets that became resolved. Sets `tokens.resolved`, `final_price`, `resolved_recorded_at = now` (only on the change to resolved), `markets.resolution_checked_at = now`, `markets.resolution_status`, and `markets.resolved_at` (from `ResolutionInfo.resolved_at`, else `closed_time`, else `now`). Returns the number of tokens newly resolved.
+- Produces: `enrich_resolutions(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 1000) -> int`. Due tokens: `resolved = false`, the market's `condition_id` matches `^0x[0-9a-f]{64}$` (combo markets with 64-character ids are unknown to `/v2/tokens` and `/v2/resolutions` and are never polled), market `last_trade_ts >= now - 30 days`, and `resolution_checked_at IS NULL OR resolution_checked_at <= now - interval`, where interval is 10 minutes when `end_date IS NULL OR end_date <= now + 1 day`, else 6 hours; oldest check first. Calls `get_tokens`, then `get_resolutions` for the markets that became resolved. A token becomes resolved only when its `TokenInfo` has `resolved` true and a `final_price` that is not `None`; in every other case (row missing, `resolved` false, or `resolved` true without a price) the token row is left as it is, `resolved` stays false and the token is polled again after the interval. `/v2/resolutions` can report a condition as resolved minutes before `/v2/tokens` does, so only the token row decides. Sets `tokens.resolved`, `final_price`, `resolved_recorded_at = now` (only on the change to resolved), `markets.resolution_checked_at = now` (on every market asked about, changed or not), and for the markets that became resolved `markets.resolution_status` and `markets.resolved_at`. `markets.resolved_at` is `ResolutionInfo.resolved_at` when the reader returned one (it already falls back to the row's last update for `v1_ctf` markets, see Task 1); only when the row is missing or carries no time, and only while `markets.resolved_at IS NULL`, it is `closed_time`, else `now`. A stored `resolved_at` is never replaced by one of these two fallbacks (the tokens of one market can become resolved in different runs). Returns the number of tokens newly resolved.
 - Produces (tests): `FakeGamma(markets: list[GammaMarket], tags: dict[int, list[Tag]])` and `FakeDataApi(tokens=..., resolutions=..., stats=..., deposits=...)` implementing the methods of Task 1 from in-memory data and recording their arguments in `market_calls`, `tag_calls`, `token_calls`, `resolution_calls`, `stats_calls`, `deposit_calls` (one list entry per call). Builders with defaults for every other field: `gm(condition_id, **overrides) -> GammaMarket`, `ti(token_id, condition_id, **overrides) -> TokenInfo`. Constants and query helpers (`NOW`, `HOUR`, `C1`, `W1`, `one`, `all_rows`, ...) come from `tests/helpers.py` of plan 1; `NOW` is a `datetime` there.
 
 - [ ] **Step 1: Write the failing tests**
@@ -187,7 +198,13 @@ def test_recheck_intervals(conn):
     enrich_resolutions(conn, api, NOW)
     assert api.token_calls == [["1"]]
 
-def test_resolved_at_falls_back_to_closed_time_then_now(conn): ...
+def test_resolved_at_falls_back_to_closed_time_then_now(conn): ...   # ResolutionInfo(C1, "resolved", None), and no ResolutionInfo at all
+def test_token_reported_resolved_without_final_price_stays_unresolved_and_due(conn): ...
+    # ti("11", C1, resolved=True, final_price=None): returns 0, tokens.resolved false, final_price and
+    # resolved_recorded_at NULL, markets.resolved_at NULL; 11 minutes later the
+    # token is asked again and, now with final_price 1, becomes resolved
+def test_fallback_time_does_not_replace_a_stored_resolved_at(conn): ...
+    # second token of a market whose resolved_at is stored resolves later, resolutions=[]: resolved_at unchanged
 ```
 
 - [ ] **Step 2: Run to verify failure**
@@ -220,7 +237,7 @@ git add -A && git commit -m "Add market metadata and resolution enrichment"
 - Consumes: `FakeDataApi`, `UserStats`, `Deposit`.
 - Produces: `STATS_MAX_AGE = timedelta(hours=24)`.
 - Produces: `request_wallet_stats(conn: Connection, wallet_ids: Sequence[int], now: datetime) -> None` (sets `stats_requested_at = now`).
-- Produces: `enrich_wallets(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 200) -> int`. Due: `stats_requested_at IS NOT NULL AND (stats_fetched_at IS NULL OR stats_fetched_at < stats_requested_at)`, oldest request first. For each: `get_user_stats` then `get_deposits`; stores `join_date`, `distinct_markets`, `realized_pnl`, `volume_usdc`, `stats` (the raw object), upserts `wallet_deposits`, sets `stats_fetched_at = now`. An unknown wallet (`None`) gets only `stats_fetched_at = now`. Any exception for one wallet is logged, that wallet's `stats_fetched_at` is set to `now` as well (so one bad wallet cannot block the queue), and the loop continues with the next. Returns the number of wallets processed. The function makes two or more HTTP calls per wallet, so callers keep `limit` small (see Task 8).
+- Produces: `enrich_wallets(conn: Connection, data_api: DataApi, now: datetime, *, limit: int = 200) -> int`. Due: `stats_requested_at IS NOT NULL AND (stats_fetched_at IS NULL OR stats_fetched_at < stats_requested_at)`, oldest request first. For each: `get_user_stats` then `get_deposits`; stores `join_date`, `distinct_markets`, `realized_pnl`, `volume_usdc`, `stats` (the raw object), upserts `wallet_deposits` (`ts` and `usdc` are replaced on conflict; `get_deposits` returns one `Deposit` per transaction, so one statement never touches a key twice), sets `stats_fetched_at = now`. The numbers inside `UserStats.raw` are `Decimal` (the client parses JSON with `parse_float=Decimal`), which the JSONB serializer rejects with a `TypeError`: write `json.loads(json.dumps(stats.raw, default=str))`, which stores those numbers as strings. An unknown wallet (`None`) gets only `stats_fetched_at = now`. Any exception for one wallet is logged, that wallet's `stats_fetched_at` is set to `now` as well (so one bad wallet cannot block the queue), and the loop continues with the next. Returns the number of wallets processed. The function makes two or more HTTP calls per wallet, so callers keep `limit` small (see Task 8).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -228,11 +245,12 @@ git add -A && git commit -m "Add market metadata and resolution enrichment"
 def test_stores_stats_and_deposits(conn):
     w = add_wallet(conn, address=W1)
     request_wallet_stats(conn, [w], NOW)
-    api = FakeDataApi(stats={W1: UserStats(NOW - 3 * DAY, 2, Decimal("10"), Decimal("900"), {"x": 1})},
+    api = FakeDataApi(stats={W1: UserStats(NOW - 3 * DAY, 2, Decimal("10"), Decimal("900"), {"x": 1, "pnl": Decimal("-70.968521")})},
                       deposits={W1: [Deposit(TX1, NOW - 4 * HOUR, Decimal("5000"))]})
     assert enrich_wallets(conn, api, NOW + MIN) == 1
     assert one(conn, "SELECT join_date, distinct_markets, stats_fetched_at FROM wallets") == (NOW - 3 * DAY, 2, NOW + MIN)
     assert one(conn, "SELECT usdc FROM wallet_deposits") == (Decimal("5000"),)
+    assert one(conn, "SELECT stats->>'x', stats->>'pnl' FROM wallets") == ("1", "-70.968521")   # Decimal inside raw
     assert enrich_wallets(conn, api, NOW + 2 * MIN) == 0          # nothing due
 
 def test_unknown_wallet_is_marked_fetched(conn):

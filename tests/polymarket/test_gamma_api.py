@@ -98,10 +98,54 @@ def test_gamma_markets_parse_dates_as_utc():
     assert (m.event_id, m.event_slug, m.resolution_status, m.neg_risk) == (None, None, None, False)
 
 
-def test_gamma_markets_batch_by_100():
+def test_gamma_markets_batch_by_90():
     gamma, requests = make_gamma(b'{"markets": []}')
     assert gamma.get_markets([f"0x{i:064x}" for i in range(150)]) == []
-    assert [u.count("condition_ids=") for u in requests] == [100, 50]
+    assert [u.count("condition_ids=") for u in requests] == [90, 60]
+
+
+def test_gamma_markets_request_with_cursor_fits_the_url_limit():
+    # The CDN in front of Gamma answers 414 above 8192 bytes; a cursor is about 220 characters.
+    gamma, requests = make_gamma(b'{"markets": []}')
+    gamma.get_markets([f"0x{i:064x}" for i in range(90)])
+    live_url = requests[0].replace("https://gamma.test", "https://gamma-api.polymarket.com")
+    assert len(live_url) + len("&after_cursor=") + 300 < 8192
+
+
+def _market(market_id: int) -> dict:
+    return {"id": str(market_id), "conditionId": f"0x{market_id:064x}", "events": []}
+
+
+def test_gamma_markets_follow_next_cursor_with_the_same_filters():
+    pages = {
+        None: {"markets": [_market(1), _market(2)], "next_cursor": "c1"},
+        "c1": {"markets": [_market(3)], "next_cursor": "c2"},
+        "c2": {"markets": []},
+    }
+    requests: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url)
+        return httpx.Response(200, json=pages[request.url.params.get("after_cursor")])
+
+    client = ApiClient(
+        "https://gamma.test",
+        min_interval=0.0,
+        transport=httpx.MockTransport(handler),
+        sleep=lambda _: None,
+    )
+    ids = [f"0x{i:064x}" for i in (1, 2, 3)]
+    out = GammaApi(client).get_markets(ids)
+    assert [m.gamma_market_id for m in out] == [1, 2, 3]
+    assert [u.params.get("after_cursor") for u in requests] == [None, "c1", "c2"]
+    for url in requests:
+        assert url.params.get_list("condition_ids") == ids
+        assert url.params["closed"] == "any" and url.params["limit"] == "100"
+
+
+def test_gamma_markets_stop_on_an_empty_page_that_still_names_a_cursor():
+    gamma, requests = make_gamma(b'{"markets": [], "next_cursor": "again"}')
+    assert gamma.get_markets(["0x" + "c" * 64]) == [] and len(requests) == 1
 
 
 def test_gamma_event_tags():

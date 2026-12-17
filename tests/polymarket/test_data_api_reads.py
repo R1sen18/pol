@@ -143,6 +143,46 @@ def test_resolved_at_is_aware_utc():
     assert r.status == src["status"]
 
 
+def test_resolved_at_falls_back_to_last_update_of_a_resolved_row():
+    # Rows as served on 2026-12-17: a v1_ctf condition never carries `resolved_at` and has
+    # an epoch-seconds string; a polymarket-v2 condition lacked `resolved_at` for a while.
+    v1, v2, open_ = "0x" + "06" * 32, "0x" + "01" * 32, "0x" + "02" * 32
+    body = {
+        "data": [
+            {"condition_id": v1, "status": "resolved", "last_update_timestamp": "1797507987"},
+            {
+                "condition_id": v2,
+                "status": "resolved",
+                "last_update_timestamp": "2026-12-17T12:07:51Z",
+                "reporter": "UMA_OO",
+            },
+            {
+                "condition_id": open_,
+                "status": "proposed",
+                "last_update_timestamp": "2026-12-17T12:00:00Z",
+            },
+        ]
+    }
+    api, _ = make_api(serve(json.dumps(body).encode()))
+    by_id = {r.condition_id: r for r in api.get_resolutions([v1, v2, open_])}
+    assert by_id[v1].resolved_at == datetime.fromtimestamp(1797507987, UTC)
+    assert by_id[v2].resolved_at == datetime(2026, 12, 17, 12, 7, 51, tzinfo=UTC)
+    assert by_id[open_].resolved_at is None and by_id[open_].status == "proposed"
+
+
+def test_resolved_at_is_preferred_over_last_update():
+    cid = "0x" + "03" * 32
+    row = {
+        "condition_id": cid,
+        "status": "resolved",
+        "last_update_timestamp": "2026-12-17T13:45:10Z",
+        "resolved_at": "2026-12-17T12:00:00Z",
+    }
+    api, _ = make_api(serve(json.dumps({"data": [row]}).encode()))
+    (r,) = api.get_resolutions([cid])
+    assert r.resolved_at == datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+
+
 def test_unknown_user_returns_none():
     api, requests = make_api(serve(USER_STATS_UNKNOWN))
     assert api.get_user_stats(UNKNOWN) is None
@@ -226,7 +266,58 @@ def test_deposits_follow_cursors_with_same_filters_up_to_max_pages():
 def test_deposits_stop_when_cursor_is_null():
     def handler(request: httpx.Request) -> httpx.Response:
         cursor = request.url.params.get("cursor")
-        return httpx.Response(200, content=_deposit_page("0x" + "b" * 64, None if cursor else "c"))
+        tx = "0x" + ("c" if cursor else "b") * 64
+        return httpx.Response(200, content=_deposit_page(tx, None if cursor else "c"))
 
     api, requests = make_api(handler)
     assert len(api.get_deposits(W)) == 2 and len(requests) == 2
+
+
+def test_deposits_of_one_transaction_are_summed():
+    # Amounts as served on 2026-12-17: three DEPOSIT rows in one transaction, and two
+    # identical rows in another. `wallet_deposits` is keyed by (wallet, transaction).
+    tx_a, tx_b, tx_c = ("0x" + c * 64 for c in "abc")
+
+    def row(tx: str, ts: int, usdc: str) -> str:
+        return (
+            f'{{"type": "DEPOSIT", "timestamp": {ts}, "usdc_size": {usdc},'
+            f' "transaction_hash": "{tx}"}}'
+        )
+
+    first = [row(tx_a, 300, "0.37"), row(tx_a, 300, "49.39"), row(tx_b, 200, "5.0")]
+    same = row(tx_c, 100, "250099.878744")
+    second = [row(tx_a, 300, "102.0"), same, same]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        cursor = request.url.params.get("cursor")
+        rows, nxt = (second, "null") if cursor else (first, '"p2"')
+        body = f'{{"data": [{", ".join(rows)}], "pagination": {{"next_cursor": {nxt}}}}}'
+        return httpx.Response(200, content=body.encode())
+
+    api, _ = make_api(handler)
+    out = api.get_deposits(W)
+    assert out == [
+        Deposit(tx_a, datetime.fromtimestamp(300, UTC), Decimal("151.76")),
+        Deposit(tx_b, datetime.fromtimestamp(200, UTC), Decimal("5.0")),
+        Deposit(tx_c, datetime.fromtimestamp(100, UTC), Decimal("500199.757488")),
+    ]
+
+
+def test_deposits_cut_off_by_max_pages_are_logged(caplog):
+    def handler(request: httpx.Request) -> httpx.Response:
+        n = int(request.url.params.get("cursor", "0"))
+        return httpx.Response(200, content=_deposit_page(f"0x{n:064x}", str(n + 1)))
+
+    api, requests = make_api(handler)
+    with caplog.at_level("WARNING", logger="polscan.polymarket.data_api"):
+        assert len(api.get_deposits(W, max_pages=2)) == 2
+    assert len(requests) == 2
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert W in caplog.text and "2 pages" in caplog.text
+
+
+def test_deposits_that_end_within_max_pages_log_nothing(caplog):
+    api, _ = make_api(serve(DEPOSITS))
+    with caplog.at_level("WARNING", logger="polscan.polymarket.data_api"):
+        api.get_deposits(W)
+    assert caplog.records == []

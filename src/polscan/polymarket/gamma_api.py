@@ -8,7 +8,9 @@ from polscan.polymarket.data_api import batched, parse_datetime
 from polscan.polymarket.http import ApiClient
 from polscan.polymarket.types import GammaMarket, Tag
 
-MARKETS_PER_REQUEST = 100
+# 100 ids make a URL of 8168 bytes, which the CDN still accepts (it answers 414 above
+# 8192) but which leaves no room for `after_cursor`; 90 ids leave about 800 bytes.
+MARKETS_PER_REQUEST = 90
 EVENTS_PER_REQUEST = 50
 PAGE_LIMIT = "100"
 
@@ -46,13 +48,21 @@ class GammaApi:
         self.client = client
 
     def get_markets(self, condition_ids: Sequence[str]) -> list[GammaMarket]:
-        """Markets for the given condition ids, 100 per request. Unlisted ids are absent."""
+        """Markets for the given condition ids, 90 per request. Unlisted ids are absent."""
         result: list[GammaMarket] = []
         for batch in batched(condition_ids, MARKETS_PER_REQUEST):
-            params = [("condition_ids", c) for c in batch]
-            params += [("closed", "any"), ("limit", PAGE_LIMIT)]
-            body = self.client.get_json("/markets/keyset", params)
-            result.extend(parse_market(raw) for raw in body.get("markets") or [])
+            filters = [("condition_ids", c) for c in batch]
+            filters += [("closed", "any"), ("limit", PAGE_LIMIT)]
+            cursor: str | None = None
+            while True:
+                params = filters if cursor is None else [*filters, ("after_cursor", cursor)]
+                body = self.client.get_json("/markets/keyset", params)
+                markets = body.get("markets") or []
+                result.extend(parse_market(raw) for raw in markets)
+                # A page that is full names a cursor even when nothing follows it.
+                cursor = body.get("next_cursor")
+                if not cursor or not markets:
+                    break
         return result
 
     def get_event_tags(self, event_ids: Sequence[int]) -> dict[int, list[Tag]]:

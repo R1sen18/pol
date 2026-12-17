@@ -139,6 +139,34 @@ Observed on the live feed:
   `resolved_at` (and without `payouts`) seconds after its market closed; a
   later request had both. A token can still have `final_price: null` while
   `/v2/resolutions` already reports its condition as resolved.
+  Observed 2026-12-17 (review of the plan 2 readers; 500 markets Gamma lists
+  as closed in the last two days and 250 conditions of the live feed):
+  - Limits are enforced: 51 token ids and 21 conditions are a `400`
+    (`accepts at most 50 distinct values`, `at most 20 distinct values`);
+    50 and 20 return every row in one body. `token_id=abc` is a `400`
+    (`invalid token id`); unknown numeric ids are absent.
+  - `resolved_at` is missing on every resolved `v1_ctf` condition (33 of 33,
+    also more than a day after the resolution). Such a row is shaped like a
+    question-keyed one: no `resolved_at`, `payouts`, `reporter` or
+    `market_type`, and `last_update_timestamp` is epoch seconds as a string
+    (`"1797507987"`). Gamma `closedTime` was 4 to 50 seconds later than that
+    value. Polymarket-v2 rows (`binary`, `neg_risk`) had `resolved_at` in 467
+    of 467 rows of one pass and `last_update_timestamp` equal to it in 466
+    (one was 105 minutes later). Four `binary` rows that had `resolved_at` and
+    `payouts` two minutes after the resolution were served without both 15
+    seconds later and with both again minutes after that, so the field can
+    also disappear for a while. The reader therefore uses
+    `last_update_timestamp` when a resolved row has no `resolved_at`.
+  - Statuses seen on open conditions: `active`, `posed`, `proposed`.
+  - `/v2/tokens` lags `/v2/resolutions`: 4 of the 100 newest closed markets
+    were `resolved` with `resolved_at` there while both tokens still had
+    `resolved: false` and `final_price: null` two minutes after the
+    resolution. No token had `resolved: true` without a `final_price` (about
+    1500 token rows). Split payouts are served as `0.5`.
+  - `/v2/tokens` reports the on-chain `outcome_index` (0, 1) where the trade
+    feed says 999 for the same token (6 of 457 tokens; the one inspected was
+    a `neg_risk` market). `condition_id` and `outcome` agreed with the feed
+    for all 457 tokens, `event_id` with Gamma for all 250 conditions.
 - `GET /v2/user-stats?user=`: `join_date` (epoch seconds or `null`), `trades`
   (count of DISTINCT MARKETS, not fills), `biggest_win`, `all_time_pnl` object
   with `realized_pnl`, `volume_usdc`, `trade_count` and more; the spec allows
@@ -146,6 +174,22 @@ Observed on the live feed:
 - `GET /v2/activity?user=`: user-anchored feed. `type=DEPOSIT,WITHDRAWAL` rows
   are returned only with `exclude_deposits_withdrawals=false`. Deposit rows
   carry `timestamp`, `usdc_size`, `transaction_hash` but no sender address.
+  Observed 2026-12-17 (review, deposits of 30 active wallets):
+  - `usdc_size` is USD with up to 6 decimals (`2.49`, `300.0`,
+    `250099.878744`), not base units, and equals `size` on deposit rows. Rows
+    come newest first.
+  - One transaction can have several DEPOSIT rows for the same wallet (5 of
+    30 wallets, up to 8 rows per transaction), with different amounts or
+    fully identical (`250099.878744` twice). Nothing on a row tells them
+    apart. The reader sums the rows of a transaction.
+  - A cursor request must repeat the filters: `cursor` alone is a `400`
+    (`user` is required), `cursor` with `user` returns the wallet's TRADE and
+    REDEEM rows, and without `exclude_deposits_withdrawals=false` the page is
+    empty. `start` may be left out on the cursor request. Paging 32 deposits
+    with `limit=10` gave the same rows as one request.
+  - Without `start` the route returned the same rows for a wallet whose
+    history is about 200 days long (the spec says the default window is
+    three years).
 - `GET /v2/status`: data freshness (`serving.lag_seconds`, about 5 seconds
   when probed). Not called in version 1; the scanner measures lag as the time
   since the newest row it received.
@@ -164,10 +208,26 @@ Observed on the live feed:
   (`"7833505"`), `volumeNum` and `liquidityNum` are numbers or `null`;
   `startDate`/`endDate` use `2026-12-17T16:10:00Z`, `closedTime` uses
   `2026-12-17 12:00:38.270822+00`. Without `next_cursor` the key is absent.
+  Observed 2026-12-17 (review):
+  - A page that holds `limit` rows names a `next_cursor` even when nothing
+    follows (50 ids with `limit=50`: 50 rows and a cursor, the next page is
+    `{"markets": []}`). The cursor goes back as `after_cursor` together with
+    the same filters; 60 ids with `limit=20` were served completely in three
+    pages plus an empty one.
+  - The URL is the practical limit for `condition_ids`: 100 ids of 66
+    characters are 8168 bytes and work, 101 ids (8249 bytes) or 100 ids plus
+    a cursor (218 characters) are a `414` HTML page from CloudFront, which
+    never reaches Gamma. The reader sends 90 ids per request.
+  - Each of 250 condition ids asked for had exactly one market, 500 listed
+    closed markets had 500 distinct condition ids, and each of the 250
+    markets had one event. The fraction of `startDate`, `endDate` and
+    `closedTime` has 0, 3, 5 or 6 digits.
 - `GET /events/keyset?id=<id>&closed=any&limit=100` returns
   `{"events": [...], "next_cursor"}`; each event has `tags` with `id`, `label`,
   `slug`. Gamma `category` fields were `null` in the probe; use tags.
   Observed 2026-12-17: event `id` and tag `id` are JSON strings (`"1312"`).
+  The `id` filter takes up to 100 values (100 ids: 100 events; 120 ids: `422`
+  `expected array length <= 100`); every event carried `tags`.
 - `GET /public-profile?address=`: `createdAt`, `proxyWallet`, `name`,
   `pseudonym`, `verifiedBadge`. `404` when no profile exists.
 

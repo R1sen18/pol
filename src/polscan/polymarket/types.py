@@ -51,7 +51,10 @@ class TokenInfo:
 
 @dataclass(frozen=True, slots=True)
 class ResolutionInfo:
-    """Resolution state of one condition from `/v2/resolutions`."""
+    """Resolution state of one condition from `/v2/resolutions`.
+
+    `resolved_at` of a resolved row that carries none is its last update time.
+    """
 
     condition_id: str
     status: str
@@ -60,7 +63,10 @@ class ResolutionInfo:
 
 @dataclass(frozen=True, slots=True)
 class UserStats:
-    """Wallet statistics from `/v2/user-stats`. `distinct_markets` is the API's `trades`."""
+    """Wallet statistics from `/v2/user-stats`. `distinct_markets` is the API's `trades`.
+
+    `raw` is the answer as parsed, so its numbers are `Decimal`.
+    """
 
     join_date: datetime | None
     distinct_markets: int
@@ -71,7 +77,7 @@ class UserStats:
 
 @dataclass(frozen=True, slots=True)
 class Deposit:
-    """One DEPOSIT row of `/v2/activity`."""
+    """The DEPOSIT rows of one transaction from `/v2/activity`, amounts summed."""
 
     transaction_hash: str
     ts: datetime

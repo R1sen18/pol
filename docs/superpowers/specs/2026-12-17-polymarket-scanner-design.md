@@ -136,7 +136,7 @@ Types: `ts` columns are `TIMESTAMPTZ`; money and share amounts are `NUMERIC`.
 | `trades` (partitioned by month on `ts`) | `(ts, trade_key BYTEA)` | `tx_hash BYTEA`, `wallet_id`, `token_id` (FK `tokens.id`), `side SMALLINT` (1 buy, -1 sell), `price`, `size`, `cash_usd`; indexes `(wallet_id, ts)`, `(token_id, ts)` |
 | `wallet_token_stats` | `(wallet_id, token_id)` | `buy_shares`, `buy_cash`, `sell_shares`, `sell_cash`, `n_fills`, `first_ts`, `last_ts`, `updated_at` (time of the last change to the row) |
 | `pair_daily` (partitioned by month on `day`) | `(day, wallet_lo, wallet_hi, market_id)` | `n_fills`, `shares`, `cash_usd`; wallet ids with `wallet_lo <= wallet_hi`, equal means self trade |
-| `wallet_deposits` | `(wallet_id, tx_hash)` | `ts`, `usdc` |
+| `wallet_deposits` | `(wallet_id, tx_hash)` | `ts`, `usdc` (sum of the transaction's deposit rows) |
 | `signals` | `id BIGSERIAL`, `UNIQUE (detector, dedup_key)` | `wallet_id`, `related_wallet_id`, `market_id`, `token_id`, `window_day`, `score SMALLINT`, `severity`, `outcome`, `features JSONB`, `reasons JSONB`, `status`, `note`, `created_at`, `updated_at` |
 | `ingest_state` | `stream TEXT` (`live`, `backfill`) | `covered_until`, `walk_stop_ts`, `resume_cursor`, `updated_at` |
 | `job_runs` | `id BIGSERIAL` | `job`, `started_at`, `finished_at`, `ok BOOL`, `stats JSONB`, `error TEXT` |
@@ -211,14 +211,18 @@ raise. A failed cycle is logged in `job_runs` and the loop continues.
 
 - Market metadata: for new markets, and once a day for markets that are
   still unresolved and traded in the last 30 days, call Gamma
-  `/markets/keyset` with up to 100 condition ids and `closed=any`; then Gamma
+  `/markets/keyset` with up to 90 condition ids and `closed=any`; then Gamma
   `/events/keyset` for the event ids to store tags. A market Gamma does not
   return keeps its feed title and gets `meta_fetched_at` set, so it is not
   asked again for 24 hours.
 - Resolutions: for unresolved tokens of markets traded in the last 30 days,
   call `/v2/tokens` (up to 50 token ids) for `resolved` and `final_price`,
   then `/v2/resolutions` (up to 20 condition ids, only ids of 66 characters)
-  for `resolved_at`. Fallback for `resolved_at`: Gamma `closedTime`. A market
+  for `resolved_at`. A token counts as resolved only once `/v2/tokens` reports
+  it with a `final_price`; `/v2/resolutions` can be minutes ahead. Rows of
+  `v1_ctf` markets carry no `resolved_at`; the reader takes the row's
+  `last_update_timestamp` there. Further fallback for `resolved_at`: Gamma
+  `closedTime`, then the time of the check. A market
   is re-checked every 10 minutes when it has no `end_date` or its `end_date`
   is less than a day away or past, otherwise every 6 hours. Markets can
   resolve well before their `end_date` (observed on the live API), so the end
@@ -226,7 +230,8 @@ raise. A failed cycle is logged in `job_runs` and the loop continues.
 - Wallets: for wallets with `stats_requested_at` newer than
   `stats_fetched_at`, call `/v2/user-stats` and `/v2/activity`
   (`type=DEPOSIT`, `exclude_deposits_withdrawals=false`, `start=1`) and store
-  join date, distinct markets, realized PnL, volume and deposits. Detectors
+  join date, distinct markets, realized PnL, volume and deposits (the feed
+  can serve several deposit rows for one transaction; they are summed). Detectors
   request stats for a wallet when it has none or they are older than 24
   hours. A wallet the API does not know is marked as fetched; detectors then
   fall back to the wallet's first trade time and to the number of markets it
