@@ -450,7 +450,7 @@ git add -A && git commit -m "Add insider-style position detector"
 
 `run_skill`: one SQL statement builds the positions: `wallet_token_stats` joined to resolved tokens with `final_price IN (0, 1)`, `buy_shares - sell_shares > 0`, `buy_cash >= skill_min_position_cash`; one position per wallet and event (`coalesce(markets.event_id, -markets.id)`), the one with the largest `buy_cash`; `price = buy_cash / buy_shares`, `profit = (buy_shares - sell_shares) * final_price - (buy_cash - sell_cash)`. Only wallets with at least `skill_min_positions` positions are scored. Signal: `detector="skill"`, `dedup_key=str(wallet_id)`, features from `SkillScore`. A wallet that had a `skill` signal and no longer qualifies is passed to `upsert_signals` with score 0.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def pos(price, won, profit="300"): return SkillPosition(Decimal(price), won, Decimal(profit))
@@ -482,10 +482,10 @@ def test_run_counts_one_position_per_event_and_skips_split_payouts(conn):
 def test_wallet_that_stops_qualifying_loses_its_unreviewed_signal(conn): ...
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/detect/test_skill.py -v`, expected FAIL)
-- [ ] **Step 3: Implement `skill.py`**
-- [ ] **Step 4: Verify** (`make check`, expected all pass)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/detect/test_skill.py -v`, expected FAIL)
+- [x] **Step 3: Implement `skill.py`**
+- [x] **Step 4: Verify** (`make check`, expected all pass)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add abnormally successful wallet detector"
