@@ -9,9 +9,13 @@ app = typer.Typer(help="Polymarket trade scanner.", no_args_is_help=True)
 
 ingest_app = typer.Typer(help="Trade ingestion.", no_args_is_help=True)
 db_app = typer.Typer(help="Database management.", no_args_is_help=True)
+enrich_app = typer.Typer(help="Market, resolution and wallet enrichment.", no_args_is_help=True)
+detect_app = typer.Typer(help="Signal detection.", no_args_is_help=True)
 
 app.add_typer(ingest_app, name="ingest")
 app.add_typer(db_app, name="db")
+app.add_typer(enrich_app, name="enrich")
+app.add_typer(detect_app, name="detect")
 
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 
@@ -129,6 +133,91 @@ def ingest_backfill(
         raise typer.Exit(1) from None
     s = result.stats
     typer.echo(f"backfill done: {result.pages} pages, {s.rows} rows, {s.inserted} inserted")
+
+
+@enrich_app.command("run")
+def enrich_run(
+    once: Annotated[bool, typer.Option("--once", help="Run one pass and exit.")] = False,
+) -> None:
+    """Enrich loop: market metadata, resolutions and wallet statistics, one pass every
+    POLSCAN_DETECT_ENRICH_POLL_SECONDS."""
+    import logging
+    from datetime import UTC, datetime
+
+    from polscan.config import get_settings
+    from polscan.db import get_engine
+    from polscan.detect.config import get_detect_settings
+    from polscan.enrich import runner
+    from polscan.polymarket.gamma_api import GammaApi
+    from polscan.polymarket.http import ApiClient
+
+    _setup_logging()
+    _stop_on_sigterm()
+    settings = get_settings()
+    _client, data_api = _data_api(settings)
+    gamma = GammaApi(
+        ApiClient(
+            settings.gamma_api_base,
+            min_interval=settings.http_min_interval_seconds,
+            max_retries=settings.http_max_retries,
+        )
+    )
+    engine = get_engine()
+    log = logging.getLogger(__name__)
+    try:
+        if once:
+            totals = runner.run_enrich_once(engine, gamma, data_api, lambda: datetime.now(UTC))
+            log.info(
+                "enrich pass: %d markets found, %d tokens resolved, %d wallets, %d failed",
+                totals["found"],
+                totals["resolved"],
+                totals["wallets"],
+                totals["failed"],
+            )
+        else:
+            runner.run_enrich_loop(engine, gamma, data_api, get_detect_settings())
+    except KeyboardInterrupt:
+        # An orderly stop: the "tried" marks of committed calls are kept.
+        log.info("enrich stopped")
+
+
+@detect_app.command("run")
+def detect_run(
+    once: Annotated[bool, typer.Option("--once", help="Run one pass and exit.")] = False,
+    full: Annotated[
+        bool,
+        typer.Option(
+            "--full",
+            help="With --once: every position, skill regardless of its interval, wash for "
+            "every completed day (run after a backfill).",
+        ),
+    ] = False,
+) -> None:
+    """Detect loop: insider, skill and wash detectors, one pass every
+    POLSCAN_DETECT_DETECT_POLL_SECONDS."""
+    import logging
+    from datetime import UTC, datetime
+
+    from polscan.db import get_engine
+    from polscan.detect import runner
+    from polscan.detect.config import get_detect_settings
+
+    if full and not once:
+        raise typer.BadParameter("--full needs --once")
+    _setup_logging()
+    _stop_on_sigterm()
+    engine = get_engine()
+    cfg = get_detect_settings()
+    log = logging.getLogger(__name__)
+    try:
+        if once:
+            results = runner.run_detect_once(engine, cfg, datetime.now(UTC), full=full)
+            for name, r in results.items():
+                log.info("detect %s: %s", name, r.as_stats())
+        else:
+            runner.run_detect_loop(engine, cfg)
+    except KeyboardInterrupt:
+        log.info("detect stopped")
 
 
 @app.command("web")

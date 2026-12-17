@@ -12,30 +12,38 @@ wallet committed fraud or insider trading. The Polymarket API is public but
 governed by Polymarket's terms of service. polscan only reads; the operator is
 responsible for how the results are used.
 
-This document describes what exists today: the database, its migrations and
-trade ingestion.
+This document describes what exists today: the database and its migrations,
+trade ingestion, enrichment, the three detectors and the web interface.
 
 ## Quick start (Docker Compose)
 
 Requirements: Docker with the Compose plugin, outbound HTTPS to
-`data-api.polymarket.com`.
+`data-api.polymarket.com` and `gamma-api.polymarket.com`.
 
 ```bash
 docker compose up -d
 docker compose run --rm ingest ingest backfill --days 7
 ```
 
-The first command builds the `polscan` image and starts three services:
+The first command builds the `polscan` image and starts six services:
 
 | Service | What it does |
 | - | - |
 | `db` | PostgreSQL 16, data in the volume `pgdata`, published on `127.0.0.1:5432` only |
 | `migrate` | runs `polscan db upgrade` once and exits; waits for the database health check |
 | `ingest` | runs `polscan ingest run`, restarts unless stopped; starts only after `migrate` succeeded |
+| `enrich` | runs `polscan enrich run` (market metadata, resolutions, wallet statistics), restarts unless stopped; starts only after `migrate` succeeded |
+| `detect` | runs `polscan detect run` (the three detectors), restarts unless stopped; starts only after `migrate` succeeded |
+| `web` | runs `polscan web` on `127.0.0.1:8000` of the host, restarts unless stopped; starts only after `migrate` succeeded |
 
 The second command loads the last 7 days of history in a one-off container
 (see "Backfill" below; 7 days take about two hours). The live loop and a
-backfill may run at the same time: inserts are idempotent.
+backfill may run at the same time: inserts are idempotent. After the
+backfill, evaluate the loaded history once:
+
+```bash
+docker compose run --rm detect detect run --once --full
+```
 
 The image's entrypoint is `polscan`, so any CLI command can run as
 `docker compose run --rm ingest <command>`, for example
@@ -45,6 +53,7 @@ Useful commands:
 
 ```bash
 docker compose logs -f ingest                      # one line per live cycle
+docker compose logs -f enrich detect               # one line per pass
 docker compose exec db psql -U polscan polscan     # SQL shell
 docker compose down                                # stop; data stays in pgdata
 ```
@@ -151,6 +160,125 @@ than that many months once a day; unset, all history is kept.
   contract tests re-check them.
 - One person may use several wallets; separate accounts are not linked.
 
+## Enrich
+
+```bash
+polscan enrich run            # loop, one pass every POLSCAN_DETECT_ENRICH_POLL_SECONDS (60)
+polscan enrich run --once     # one pass, then exit
+```
+
+A pass runs three steps, each recorded in `job_runs` as its own job:
+
+- `enrich_markets`: title, dates, volume, event and tags from the Gamma API
+  for new markets, and once a day for unresolved markets traded in the last
+  30 days. A market Gamma does not list keeps its feed title and is asked
+  again after 24 hours. Up to 500 markets per pass.
+- `enrich_resolutions`: polls `/v2/tokens` and `/v2/resolutions` for the
+  unresolved tokens of markets traded in the last 30 days: every 10 minutes
+  when the market's end date is unknown, past or less than a day away,
+  otherwise every 6 hours. Up to 1000 tokens per pass.
+- `enrich_wallets`: statistics (`/v2/user-stats`) and deposits
+  (`/v2/activity`) of the wallets a detector asked for, in up to 10 calls of
+  20 wallets, so up to 200 wallets per pass at two or more requests each.
+
+A batch or wallet whose requests fail is logged and marked as tried, so it
+does not block the queue; the step commits what it wrote and records the job
+with `ok = false` and the number of failures in `stats.failed`. A failed step
+does not stop the following ones.
+
+## Detect
+
+```bash
+polscan detect run                   # loop, one pass every POLSCAN_DETECT_DETECT_POLL_SECONDS (300)
+polscan detect run --once            # one pass with the due detectors, then exit
+polscan detect run --once --full     # evaluate everything once; run after a backfill
+```
+
+Each detector runs in its own transaction and is recorded in `job_runs`
+(`detect_insider`, `detect_skill`, `detect_wash`) with the numbers of
+candidates, evaluated candidates, candidates waiting for wallet statistics,
+and created, updated and deleted signals. The insider detector runs every
+pass, on the positions that changed since its last successful start (minus
+10 minutes). The skill detector runs once per
+`POLSCAN_DETECT_SKILL_INTERVAL_SECONDS` (3600). The wash detector runs once
+a day, from 00:10 UTC on, for the two preceding UTC days. `--full` evaluates
+every position, runs the skill detector regardless of its interval and the
+wash detector for every completed UTC day in `pair_daily`.
+
+## Signals and their settings
+
+Signals are statistical indicators for manual review, not evidence. A
+signal says that a wallet's trading shows a pattern worth a closer look; it
+does not state or imply fraud, insider trading or any other wrongdoing, and
+many signals have harmless explanations (market makers, arbitrage, one
+person with several wallets, luck). Each signal carries a score from 0 to
+100, a severity (`low` 30 to 49, `medium` 50 to 69, `high` from 70; scores
+below 30 are not stored) and the reasons and numbers behind the score. A
+reviewer's status and note are kept when a signal is evaluated again.
+
+Insider-style position (`insider`, one signal per wallet and token): a
+position with a net cash outlay of at least 5,000 USDC is scored on six
+observations: how young the wallet was at its first fill, how few markets it
+trades, how low the average buy price was (a long shot), the size, how much
+of the buying fell within 24 or 72 hours before the resolution, and whether
+deposits shortly before the first fill funded it. The detector asks the
+enrich loop for the wallet's statistics first and evaluates the position once
+they are at most 24 hours old. A lost position's score is multiplied by 0.25,
+which usually drops it below the storage threshold.
+
+Abnormally successful wallet (`skill`, one signal per wallet): the wallet's
+resolved positions, one per event, are compared with the win probabilities
+implied by its own buy prices. A signal needs at least 20 positions, a win
+count at least 3 standard deviations above the expected number and at least
+5,000 USDC profit; the score is 50 at 3 standard deviations plus 10 per
+further standard deviation.
+
+Wash and self trading (`wash_self`, `wash_pair`, one signal per wallet pair
+and UTC day): a wallet on both sides of its own fills with at least 1,000
+USDC that day (`wash_self`), or two wallets with at least 20 fills and 5,000
+USDC between them where that is at least half of each wallet's paired cash
+that day (`wash_pair`). The share condition separates such pairs from market
+makers, who trade with very many counterparties.
+
+The thresholds, windows and points are settings with the prefix
+`POLSCAN_DETECT_`, read from the environment and `.env`. Some names repeat
+the word: the detect loop's interval is `POLSCAN_DETECT_DETECT_POLL_SECONDS`.
+List settings are written as JSON lists, for example
+`POLSCAN_DETECT_INSIDER_FRESH_DAYS=[1, 7, 30]`; a list of thresholds and the
+list of its points go together, element by element.
+
+| Variable | Default | Meaning |
+| - | - | - |
+| `POLSCAN_DETECT_ENRICH_POLL_SECONDS` | `60` | time between the starts of two enrich passes |
+| `POLSCAN_DETECT_DETECT_POLL_SECONDS` | `300` | time between the starts of two detect passes |
+| `POLSCAN_DETECT_SKILL_INTERVAL_SECONDS` | `3600` | minimum time between two skill detector runs |
+| `POLSCAN_DETECT_INSIDER_MIN_NET_CASH` | `5000` | minimum net cash (buy cash minus sell cash, USDC) of a position |
+| `POLSCAN_DETECT_INSIDER_FRESH_DAYS` | `[1, 7, 30]` | wallet age at the first fill, in days, for the fresh wallet points |
+| `POLSCAN_DETECT_INSIDER_FRESH_POINTS` | `[25, 18, 8]` | points for those ages |
+| `POLSCAN_DETECT_INSIDER_CONCENTRATION_MARKETS` | `[3, 10]` | most distinct markets of the wallet for the concentration points |
+| `POLSCAN_DETECT_INSIDER_CONCENTRATION_POINTS` | `[20, 10]` | points for those counts |
+| `POLSCAN_DETECT_INSIDER_LONGSHOT_PRICES` | `[0.20, 0.40, 0.60]` | highest average buy price for the long shot points |
+| `POLSCAN_DETECT_INSIDER_LONGSHOT_POINTS` | `[20, 12, 5]` | points for those prices |
+| `POLSCAN_DETECT_INSIDER_SIZE_CASH` | `[50000, 20000, 5000]` | lowest net cash (USDC) for the size points |
+| `POLSCAN_DETECT_INSIDER_SIZE_POINTS` | `[15, 10, 5]` | points for those sizes |
+| `POLSCAN_DETECT_INSIDER_TIMING_HOURS` | `[24, 72]` | windows before the resolution for the timing points |
+| `POLSCAN_DETECT_INSIDER_TIMING_SHARE` | `0.5` | minimum share of the buy cash inside a window |
+| `POLSCAN_DETECT_INSIDER_TIMING_POINTS` | `[10, 5]` | points for the two windows |
+| `POLSCAN_DETECT_INSIDER_FUNDING_HOURS` | `48` | window before the first fill in which deposits count |
+| `POLSCAN_DETECT_INSIDER_FUNDING_SHARE` | `0.8` | minimum deposits in that window as a share of the buy cash |
+| `POLSCAN_DETECT_INSIDER_FUNDING_POINTS` | `10` | points for funding |
+| `POLSCAN_DETECT_INSIDER_LOST_FACTOR` | `0.25` | factor applied to the score of a lost position |
+| `POLSCAN_DETECT_SKILL_MIN_POSITIONS` | `20` | minimum resolved positions (one per event) |
+| `POLSCAN_DETECT_SKILL_MIN_POSITION_CASH` | `100` | minimum buy cash (USDC) of a position to count |
+| `POLSCAN_DETECT_SKILL_MIN_Z` | `3.0` | minimum standard deviations of wins above the expected number |
+| `POLSCAN_DETECT_SKILL_MIN_PROFIT` | `5000` | minimum profit (USDC) over the counted positions |
+| `POLSCAN_DETECT_WASH_SELF_MIN_CASH` | `1000` | minimum self-trade cash (USDC) of a day |
+| `POLSCAN_DETECT_WASH_SELF_FULL_CASH` | `20000` | self-trade cash that gives the full cash points |
+| `POLSCAN_DETECT_WASH_PAIR_MIN_FILLS` | `20` | minimum fills between two wallets in a day |
+| `POLSCAN_DETECT_WASH_PAIR_MIN_CASH` | `5000` | minimum cash (USDC) between two wallets in a day |
+| `POLSCAN_DETECT_WASH_PAIR_MIN_SHARE` | `0.5` | minimum share of each wallet's paired cash that day |
+| `POLSCAN_DETECT_WASH_PAIR_FULL_CASH` | `50000` | pair cash that gives the full cash points |
+
 ## Web interface
 
 ```bash
@@ -203,6 +331,9 @@ file in the working directory is read as well; `.env.example` lists them.
 
 Each process throttles its own requests. With the default interval two
 processes that call the same API host stay below 5 requests per second.
+`ingest` and `enrich` both call `data-api.polymarket.com`; while a backfill
+runs as a third process, give it a longer interval, for example
+`POLSCAN_HTTP_MIN_INTERVAL_SECONDS=1.5`, to stay below that limit.
 `429` and `503` answers are retried after their `Retry-After` delay.
 
 ## Development
@@ -233,4 +364,7 @@ Running the processes without Docker:
 ```bash
 uv run polscan ingest run
 uv run polscan ingest backfill --days 7
+uv run polscan enrich run
+uv run polscan detect run
+uv run polscan detect run --once --full    # after a backfill
 ```

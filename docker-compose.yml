@@ -45,6 +45,28 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Enrich loop: market metadata, resolutions and wallet statistics.
+  enrich:
+    <<: *polscan
+    command: ["enrich", "run"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # Detect loop: insider-style positions, abnormally successful wallets, wash trading.
+  detect:
+    <<: *polscan
+    command: ["detect", "run"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
   # Web interface on http://127.0.0.1:8000 of the host. Inside the container it binds to all
   # interfaces so that the port mapping reaches it; the mapping publishes it on 127.0.0.1 only.
   web:

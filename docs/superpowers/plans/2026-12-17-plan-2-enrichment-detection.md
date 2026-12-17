@@ -594,8 +594,9 @@ git add -A && git commit -m "Add wash and self trading detector"
   - With `full=True` (CLI `polscan detect run --once --full`, to be run after a backfill): insider with `since=None`, skill regardless of its interval, wash for every completed UTC day that has rows in `pair_daily`.
   - Each in its own transaction and `job_run`, stats from `DetectorResult.as_stats()`.
 - Produces: loops `run_enrich_loop(...)` and `run_detect_loop(...)` with `sleep`, `clock` and `max_cycles` parameters like `run_live_loop` in plan 1.
+- Added while implementing: the loops are `run_enrich_loop(engine, gamma, data_api, cfg: DetectSettings, *, sleep, clock, max_cycles)` and `run_detect_loop(engine, cfg: DetectSettings, *, sleep, clock, max_cycles)`; their `clock` returns an aware `datetime` and their intervals are `cfg.enrich_poll_seconds` and `cfg.detect_poll_seconds`. A job's `started_at` is a `clock()` value of its own, taken before the call's. `run_detect_once` catches `Exception` around each detector, as `run_enrich_once` does around each step, so that one failing detector does not keep the others from running; its result holds the detectors that ran and succeeded. The CLI accepts `--full` only together with `--once`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_enrich_once_runs_three_jobs_and_survives_one_failure(engine, clean_db):
@@ -620,15 +621,15 @@ def test_full_run_covers_every_day_in_pair_daily(engine, clean_db): ...     # ro
 def test_wallet_enrichment_runs_in_chunks_of_20(engine, clean_db): ...        # 45 due wallets: three chunks, 45 fetched
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/enrich/test_runner.py tests/detect/test_runner.py -v`, expected FAIL)
-- [ ] **Step 3: Implement the runners, CLI commands, compose services and the README section "Signals and their settings"** (the three detectors in one paragraph each, the settings table of Task 4, and the sentence that signals are indicators for manual review, not evidence).
-- [ ] **Step 4: Verify offline** (`make check`, expected all pass; `docker compose config --quiet`, expected exit code 0)
-- [ ] **Step 5: Verify against real data**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/enrich/test_runner.py tests/detect/test_runner.py -v`, expected FAIL)
+- [x] **Step 3: Implement the runners, CLI commands, compose services and the README section "Signals and their settings"** (the three detectors in one paragraph each, the settings table of Task 4, and the sentence that signals are indicators for manual review, not evidence).
+- [x] **Step 4: Verify offline** (`make check`, expected all pass; `docker compose config --quiet`, expected exit code 0)
+- [x] **Step 5: Verify against real data**
 
 Run, with the database plan 1 filled: `uv run polscan enrich run --once && uv run polscan detect run --once && uv run python -c "from polscan.db import get_engine; from sqlalchemy import text; c = get_engine().connect(); print(c.execute(text('select job, ok, stats from job_runs order by id desc limit 6')).all()); print(c.execute(text('select detector, severity, count(*) from signals group by 1, 2')).all())"`
 Expected: six job rows with `ok` true; markets with `meta_fetched_at` set. Zero signals is a valid result on a young database; report the counts as they are.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add -A && git commit -m "Add enrich and detect loops, CLI commands and compose services"
