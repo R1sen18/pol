@@ -23,6 +23,16 @@ def test_more_values():
     )
 
 
+def test_no_float_rounding_and_no_negative_zero():
+    assert usd(Decimal("1234567.891")) == "$1,234,567.89"
+    assert usd(Decimal("2.675")) == "$2.68"  # float would give 2.67
+    assert usd(Decimal("-1234.5")) == "-$1,234.50" and usd(Decimal("-0.001")) == "$0.00"
+    assert shares(Decimal("0.000001")) == "0.00" and shares(Decimal("-0.001")) == "0.00"
+    assert shares(Decimal("-12345.678")) == "-12,345.68"
+    assert pct(Decimal("0.5")) == "50.0%" and pct(Decimal("-0.5")) == "-50.0%"
+    assert pct(Decimal("-0.0001")) == "0.0%" and pct(Decimal("0.0005")) == "0.1%"
+
+
 def test_ago():
     now = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
     assert ago(now - timedelta(seconds=20), now) == "just now"

@@ -40,6 +40,12 @@ markers = [
     "live: calls the real Polymarket API (run with pytest -m live)",
     "db: needs the PostgreSQL test database",
 ]
+filterwarnings = [
+    # Starlette's test client prefers the package httpx2 and warns when it falls back to httpx,
+    # which this project already depends on and which works. Switch when Starlette drops the
+    # fallback (uv.lock pins the version, so that cannot happen without a lock update).
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
+]
 
 [tool.ruff]
 line-length = 100

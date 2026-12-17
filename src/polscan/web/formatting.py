@@ -5,13 +5,19 @@ from decimal import ROUND_HALF_UP, Decimal
 
 MISSING = "n/a"
 CENT = Decimal("0.01")
+TENTH = Decimal("0.1")
+
+
+def _rounded(value: Decimal, step: Decimal) -> Decimal:
+    """`value` rounded half up to `step`; a negative amount that rounds to zero becomes `0`."""
+    return Decimal(value).quantize(step, rounding=ROUND_HALF_UP) + 0
 
 
 def usd(value: Decimal | None) -> str:
     """`Decimal("1234.5")` to `$1,234.50`."""
     if value is None:
         return MISSING
-    amount = Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+    amount = _rounded(value, CENT)
     sign = "-" if amount < 0 else ""
     return f"{sign}${abs(amount):,.2f}"
 
@@ -20,15 +26,14 @@ def shares(value: Decimal | None) -> str:
     """`Decimal("1234.567")` to `1,234.57`."""
     if value is None:
         return MISSING
-    return f"{Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP):,.2f}"
+    return f"{_rounded(value, CENT):,.2f}"
 
 
 def pct(value: Decimal | None) -> str:
     """A fraction as a percentage with one decimal: `0.4567` to `45.7%`."""
     if value is None:
         return MISSING
-    percent = (Decimal(value) * 100).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
-    return f"{percent}%"
+    return f"{_rounded(Decimal(value) * 100, TENTH)}%"
 
 
 def short_addr(address: str | None) -> str:
@@ -41,7 +46,7 @@ def short_addr(address: str | None) -> str:
 
 
 def ts(value: datetime | None) -> str:
-    """UTC `YYYY-MM-DD HH:MM`."""
+    """UTC `YYYY-MM-DD HH:MM`; `base.html` tells the reader that all times are UTC."""
     if value is None:
         return MISSING
     return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M")

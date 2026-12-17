@@ -17,5 +17,6 @@ def client(engine, conn):
         yield conn
 
     app.dependency_overrides[get_conn] = _conn
-    with TestClient(app) as c:
+    # The application refuses a `Host` header it does not serve; the default is "testserver".
+    with TestClient(app, base_url="http://localhost") as c:
         yield c

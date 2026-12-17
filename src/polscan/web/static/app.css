@@ -42,6 +42,7 @@ a:hover { text-decoration: underline; }
 .search input { width: 22rem; max-width: 50vw; padding: 0.3rem 0.5rem; }
 
 main { padding: 1rem; max-width: 1400px; margin: 0 auto; }
+.footer { padding: 0.5rem 1rem; max-width: 1400px; margin: 0 auto; color: var(--muted); }
 
 h1 { font-size: 1.4rem; margin: 0.5rem 0 1rem; }
 h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }

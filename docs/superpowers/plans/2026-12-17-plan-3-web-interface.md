@@ -18,7 +18,9 @@
 - The server binds to `settings.web_host` (default `127.0.0.1`). No authentication.
 - Jinja2 autoescape stays on. No `|safe` on any value that originates from the database. Wallet names, pseudonyms, market titles and notes are untrusted text.
 - No inline JavaScript and no inline event handlers. Every response carries `Content-Security-Policy: default-src 'self'; img-src 'self' data:`.
-- A `POST` whose `Origin` header is present and names another host than the request's `Host` is answered with `403`.
+- A request with any method other than `GET`, `HEAD` or `OPTIONS` whose `Origin` header is present and names another host or port than the request's `Host` (or is `null` or unparsable) is answered with `403`. A request without `Origin` is let through: browsers send the header with every cross-site `POST`, command line clients and the tests send none.
+- A request whose `Host` header names anything but `localhost`, `127.0.0.1` or `settings.web_host` (any port) is answered with `400`. This stops a hostile page that points its own host name at `127.0.0.1` (DNS rebinding). Added in the review of Task 1; the spec does not ask for it. Consequence: the interface cannot be opened under another name (for example a LAN address) unless `POLSCAN_WEB_HOST` is set to that name.
+- Route modules live in `src/polscan/web/routes/`; each defines `router = APIRouter()`, and `create_app` includes every module of that package. No task edits `app.py` to add a page. Route functions take the database connection as `conn: Conn` (`polscan.web.deps.Conn`) and render with `polscan.web.app.templates`.
 - Every list query has a `LIMIT`. Lists page by keyset with 50 rows; no `OFFSET`, no `count(*)` over `trades`.
 - Wording: "signal", "score", "reason". Never "fraud detected", "insider" as a label for a person, or similar. Every page that shows signals contains the sentence: `Signals are statistical indicators for manual review, not evidence of wrongdoing.`
 - Routes: `/`, `/signals`, `/signals/{id}`, `/signals/{id}/review`, `/wallets/{address}`, `/wallets/{address}/request-stats`, `/markets/{condition_id}`, `/trades`, `/search`, `/healthz`, `/static/...`.
@@ -39,18 +41,20 @@
 
 **Files:**
 - Modify: `pyproject.toml` (dependencies), `src/polscan/cli.py` (`polscan web`)
-- Create: `src/polscan/web/__init__.py`, `app.py`, `deps.py`, `paging.py`, `formatting.py`
+- Create: `src/polscan/web/__init__.py`, `app.py`, `deps.py`, `paging.py`, `formatting.py`, `routes/__init__.py`, `queries/__init__.py` (the two packages are empty; later tasks add modules to them)
 - Create: `src/polscan/web/templates/base.html`, `templates/error.html`, `static/app.css`, `static/charts.js`, `static/vendor/htmx.min.js`, `static/vendor/chart.umd.js`, `static/vendor/VERSIONS.md`
 - Test: `tests/web/conftest.py`, `tests/web/test_app.py`, `tests/web/test_paging.py`, `tests/web/test_formatting.py`
 
 **Interfaces:**
 - Produces: `create_app(engine: Engine | None = None) -> FastAPI`; `polscan.web.deps.get_conn` (FastAPI dependency yielding a `Connection` inside a transaction that commits on success and rolls back on error).
-- Produces (tests): fixture `client` = `TestClient(create_app(engine))` with `get_conn` overridden to yield the rolled-back `conn` fixture, so seeded rows are visible and nothing persists.
-- Produces: `encode_cursor(values: Sequence[int | str]) -> str` (URL-safe base64 of JSON) and `decode_cursor(token: str | None) -> list | None` (`None` for `None`; raises `HTTPException(400)` for anything undecodable).
+- Produces: `polscan.web.deps.Conn` = `Annotated[Connection, Depends(get_conn, scope="function")]`, the parameter type of every route function that uses the database. Scope `function` commits when the route function returns, before the response is sent. With a plain `Depends(get_conn)` FastAPI commits after the response, and the `GET` that follows a `303` can still read the old row (measured in the review of Task 1: 7 stale reads in 300 redirects).
+- Produces: `create_app` includes the `router` of every module in `polscan.web.routes`, renders `error.html` for every `HTTPException` and, with status `500` and without the error text, for every unhandled exception, and exports `templates` (the shared `Jinja2Templates`) at module level.
+- Produces (tests): fixture `client` = `TestClient(create_app(engine), base_url="http://localhost")` with `get_conn` overridden to yield the rolled-back `conn` fixture, so seeded rows are visible and nothing persists. A test that needs a `500` response builds its own `TestClient(..., raise_server_exceptions=False)`.
+- Produces: `encode_cursor(values: Sequence[int | str]) -> str` (URL-safe base64 of JSON) and `decode_cursor(token: str | None) -> list | None` (`None` for `None`; raises `HTTPException(400)` for anything undecodable). A decoded cursor is a non-empty list of ints in the `bigint` range and strings without NUL or lone surrogates. The list query that receives it still checks its length and the type of each value for its sort order, parses timestamps itself, and raises `HTTPException(400)` on a mismatch (Review Focus 4).
 - Produces: `@dataclass class Page[T]` with `rows: list[T]`, `next_cursor: str | None`.
 - Produces Jinja filters registered in `create_app`: `usd` (`Decimal("1234.5")` to `$1,234.50`, `None` to `n/a`), `shares` (`1,234.57`), `pct` (`0.4567` to `45.7%`), `short_addr` (`0x1234...abcd`), `ts` (UTC `YYYY-MM-DD HH:MM`), `ago` (`3 min ago`, given `now`).
-- Produces: `base.html` with navigation (Dashboard, Signals, Trades, a search box posting `GET /search`), a `content` block, and script tags for the two vendored files and `charts.js` (all `defer`). It carries `<meta name="htmx-config" content='{"includeIndicatorStyles": false}'>`, because HTMX otherwise injects a `<style>` element that the Content-Security-Policy blocks. No template uses a `style=` attribute; all styling is in `app.css`.
-- Produces: `charts.js`: for every `<canvas data-chart="ID">` reads the JSON in `<script type="application/json" id="ID">` (`{"type", "labels", "datasets", "x_title", "y_title"}`) and renders a Chart.js chart with axis titles and, for more than one dataset, a legend.
+- Produces: `base.html` with navigation (Dashboard, Signals, Trades, a search box posting `GET /search`), a `content` block, a footer with the sentence `All times are UTC.` (the `ts` filter prints no zone), and script tags for the two vendored files and `charts.js` (all `defer`). It carries `<meta name="htmx-config" content='{"includeIndicatorStyles": false, "historyRestoreAsHxRequest": false}'>`: HTMX otherwise injects a `<style>` element that the Content-Security-Policy blocks, and otherwise reloads a page that has dropped out of its history cache (10 entries) with `HX-Request: true`, receives the list partial and replaces the whole body with it. No template uses a `style=` attribute; all styling is in `app.css`.
+- Produces: `charts.js`: for every `<canvas data-chart="ID">` reads the JSON in `<script type="application/json" id="ID">` (`{"type", "labels", "datasets", "x_title", "y_title"}`) and renders a Chart.js chart with axis titles and, for more than one dataset, a legend. The canvas sits in `<div class="chart">` (fixed height in `app.css`) with the JSON element next to it. After an HTMX swap the script renders the charts of the new content and destroys the charts of removed canvases. `Decimal` values go into the JSON as strings (`tojson` cannot serialize `Decimal`; Chart.js converts numeric strings).
 - Vendored files: take the minified HTMX 2.x build and the Chart.js 4.x UMD build from the packages' `dist` folders on `registry.npmjs.org` (`htmx.org`, `chart.js`); record exact versions and SHA-256 sums in `VERSIONS.md`.
 
 - [x] **Step 1: Write the failing tests**
@@ -108,7 +112,7 @@ git add -A && git commit -m "Add web application skeleton with vendored HTMX and
 ### Task 2: Signal list
 
 **Files:**
-- Create: `src/polscan/web/queries/__init__.py`, `queries/signals.py`, `routes/__init__.py`, `routes/signals.py`, `templates/signals.html`, `templates/partials/signal_table.html`
+- Create: `src/polscan/web/queries/signals.py`, `routes/signals.py`, `templates/signals.html`, `templates/partials/signal_table.html` (the packages `queries` and `routes` exist since Task 1)
 - Test: `tests/web/test_signals_list.py`
 
 **Interfaces:**
@@ -469,7 +473,7 @@ def test_dashboard_has_both_charts(client, conn):
 ```
 
 - [ ] **Step 2: Run to verify failure** (`uv run pytest tests/web/test_dashboard.py -v`, expected FAIL)
-- [ ] **Step 3: Implement dashboard, compose service, README section "Web interface", smoke script**
+- [ ] **Step 3: Implement dashboard, compose service, README section "Web interface", smoke script.** The README section says that the interface answers only under `localhost`, `127.0.0.1` and the value of `POLSCAN_WEB_HOST` (Global Constraints).
 - [ ] **Step 4: Verify offline** (`make check`, expected all pass; `docker compose config --quiet`, expected exit code 0)
 - [ ] **Step 5: Verify in a browser-like run**
 
