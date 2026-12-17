@@ -273,7 +273,7 @@ git add -A && git commit -m "Add wallet statistics and deposit enrichment"
 - Produces: `@dataclass class SignalCounts` with `created`, `updated`, `deleted` (ints, default 0) and `__add__`; `upsert_signals(conn: Connection, signals: Sequence[Signal], now: datetime) -> SignalCounts`. Rules (spec section 6): score at least 30 inserts or updates everything except `status`, `note`, `created_at`; score below 30 with no stored row does nothing; below 30 with a stored row deletes it when its status is `new`, otherwise updates it with severity `low`.
 - Produces: `@dataclass class DetectorResult` with `candidates: int = 0`, `evaluated: int = 0`, `waiting: int = 0`, `signals: SignalCounts = field(default_factory=SignalCounts)`, and `as_stats() -> dict` with exactly the keys `candidates`, `evaluated`, `waiting`, `created`, `updated`, `deleted` (plan 3 reads `evaluated` from `job_runs.stats`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_severity_bands():
@@ -308,10 +308,10 @@ def test_env_override(monkeypatch):
     assert DetectSettings(_env_file=None).insider_min_net_cash == 250
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/detect/test_signals.py -v`, expected FAIL)
-- [ ] **Step 3: Implement `config.py` and `signals.py`**
-- [ ] **Step 4: Verify** (`make check`, expected all pass)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/detect/test_signals.py -v`, expected FAIL)
+- [x] **Step 3: Implement `config.py` and `signals.py`**
+- [x] **Step 4: Verify** (`make check`, expected all pass)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add detector settings and signal store"
