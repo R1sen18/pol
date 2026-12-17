@@ -530,7 +530,8 @@ git add -A && git commit -m "Add idempotent batch store with wallet and pair agg
 - Produces: `class TradeSource(Protocol)` with `fetch_trades_page(self, cursor: str | None = None) -> TradePage`.
 - Produces: `@dataclass class WalkResult` with `pages: int`, `stats: BatchStats`, `top_ts: int | None`, `completed: bool`.
 - Produces: `run_walk(engine: Engine, source: TradeSource, *, stream: str, stop_ts: int, resume_cursor: str | None = None) -> WalkResult`.
-- Produces: `run_live_cycle(engine: Engine, source: TradeSource, settings: Settings, now: int, *, retry_counter: Callable[[], int] = lambda: 0) -> WalkResult` (`retry_counter` returns the HTTP client's running retry total; the CLI passes `lambda: client.retries`), `run_backfill(engine: Engine, source: TradeSource, days: int, now: int, *, resume: bool = False) -> WalkResult`, `run_live_loop(engine, source, settings, *, sleep=time.sleep, clock=time.time, max_cycles: int | None = None) -> None`.
+- Produces: `run_live_cycle(engine: Engine, source: TradeSource, settings: Settings, now: int, *, retry_counter: Callable[[], int] = lambda: 0) -> WalkResult` (`retry_counter` returns the HTTP client's running retry total; the CLI passes `lambda: client.retries`), `run_backfill(engine: Engine, source: TradeSource, days: int, now: int, *, resume: bool = False) -> WalkResult`, `run_live_loop(engine, source, settings, *, sleep=time.sleep, clock=time.time, max_cycles: int | None = None, retry_counter: Callable[[], int] = lambda: 0) -> None` (`retry_counter` is passed on to every cycle; added while implementing, because the loop is how the CLI runs cycles).
+- Produces (added while implementing): in `polscan.ingest.walker`, `@dataclass(frozen=True) class StreamState` (`covered_until`, `walk_stop_ts` in epoch seconds, `resume_cursor`), `read_state(conn, stream) -> StreamState | None` and `write_state(conn, stream, **cols)` (upsert; time columns in epoch seconds; columns not passed keep their value; sets `updated_at`). The runner and the CLI use them.
 - Produces (tests): `FakeSource(pages: list[list[TradeRow]], *, fail_on_call: int | None = None, reject_cursors: set[str] = frozenset())`; page `i` is requested with cursor `None` for `i == 0` and `f"c{i}"` otherwise; `next_cursor` is `f"c{i + 1}"` or `None` on the last page; attribute `calls: list[str | None]`. `fail_on_call` is the zero-based index of the request that raises `ApiError(500, None, "fake")`; a cursor in `reject_cursors` raises `CursorRejected`.
 
 Walk algorithm (`run_walk`):
@@ -560,13 +561,15 @@ loop:
     cursor = page.next_cursor
 ```
 
-- `run_live_cycle`: reads `ingest_state('live')`; a missing row or a `NULL` `covered_until` means `covered_until = now`. Walks with `stop_ts = covered_until - settings.ingest_overlap_seconds` and no resume cursor. On completion sets `covered_until = top_ts` (the newest timestamp the feed served, not the local clock, so a lagging feed is not skipped); when the feed was empty (`top_ts is None`) `covered_until` stays as it was. Wraps the cycle in `job_run(engine, "ingest_live", now=...)` with stats `pages`, `rows`, `inserted`, `paired_tx`, `unpaired_tx`, `mixed_tx`, `http_retries` (increase of `retry_counter()` during the cycle), `lag_seconds` (`now - top_ts`, `None` for an empty feed).
+- `run_live_cycle`: reads `ingest_state('live')`; a missing row or a `NULL` `covered_until` means `covered_until = now`. That start value is written to the state row before the walk, so a failed first cycle does not move the start of coverage forward (spec 7.1: on first start `covered_until` is the start time). Walks with `stop_ts = covered_until - settings.ingest_overlap_seconds` and no resume cursor. On completion sets `covered_until = top_ts` (the newest timestamp the feed served, not the local clock, so a lagging feed is not skipped); when the feed was empty (`top_ts is None`) `covered_until` stays as it was. Wraps the cycle in `job_run(engine, "ingest_live", now=...)` with stats `pages`, `rows`, `inserted`, `paired_tx`, `unpaired_tx`, `mixed_tx`, `http_retries` (increase of `retry_counter()` during the cycle), `lag_seconds` (`now - top_ts`, `None` for an empty feed).
+- Partitions ahead of time: `run_live_cycle` calls `ensure_month_partition` for the current and the next UTC month of `now`, for `trades` and `pair_daily`, in a short transaction of its own before the walk. Creating a partition takes an ACCESS EXCLUSIVE lock on the parent table until commit; doing it ahead of time in an otherwise empty transaction keeps that lock out of the page transactions. Test: `test_live_cycle_creates_partitions_for_this_and_next_month`.
+- Call `store_batch` at most once per database transaction (its lock order relies on that).
 - Guards in `run_walk`: raise `RuntimeError` after 20 consecutive empty pages, and when a page's `next_cursor` equals the cursor it was requested with.
 - `run_backfill`: with `resume=False` walks from the head with `stop_ts = now - days * 86400`. With `resume=True` it needs an `ingest_state('backfill')` row with a `resume_cursor` (otherwise it raises `ValueError`), ignores `days`, and continues from that cursor with the stored `walk_stop_ts`; on `CursorRejected` it clears the cursor and restarts from the head with the same stored `walk_stop_ts`. Job name `ingest_backfill`.
 - `run_live_loop`: runs cycles `ingest_poll_seconds` apart; an exception in a cycle is logged and the loop continues; once per UTC day, when `retention_months` is set, calls `drop_expired_partitions` for `trades` and `pair_daily`.
 - `ingest_state.covered_until` and `walk_stop_ts` are `TIMESTAMPTZ` columns (Task 2). The walker and the runner work in epoch seconds and convert when they read and write the state row: `datetime.fromtimestamp(seconds, UTC)` and `int(value.timestamp())`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_jobs.py
@@ -668,26 +671,26 @@ def test_backfill_resume_without_stored_cursor_is_an_error(engine, clean_db):
     with pytest.raises(ValueError): run_backfill(engine, FakeSource([[]]), days=1, now=T, resume=True)
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `uv run pytest tests/test_jobs.py tests/ingest/test_walker.py tests/ingest/test_runner.py -v`
 Expected: FAIL (modules missing).
 
-- [ ] **Step 3: Implement `jobs.py`, `walker.py`, `runner.py` and the two CLI commands**
+- [x] **Step 3: Implement `jobs.py`, `walker.py`, `runner.py` and the two CLI commands**
 
 The CLI commands build `ApiClient(settings.data_api_base, min_interval=..., max_retries=...)` and `DataApi(client, page_limit=settings.ingest_page_limit)`. `polscan ingest backfill --days N` (default 7) rejects `N` below 1 or above 62; `--resume` continues the stored walk and cannot be combined with `--days`. When a backfill is started without `--resume` while a stored cursor exists, print one line saying that an unfinished walk exists and how to resume it, then start the new walk.
 
-- [ ] **Step 4: Verify offline**
+- [x] **Step 4: Verify offline**
 
 Run: `make check`
 Expected: all pass.
 
-- [ ] **Step 5: Verify against the real API**
+- [x] **Step 5: Verify against the real API**
 
 Run: `uv run polscan db upgrade && timeout 150 uv run polscan ingest run; uv run python -c "from polscan.db import get_engine; from sqlalchemy import text; c = get_engine().connect(); print(c.execute(text('select count(*) from trades')).scalar_one(), c.execute(text(\"select ok, stats from job_runs order by id desc limit 1\")).one())"`
 Expected: a trade count in the thousands and a last job row with `ok` true. Run the same command again: the count grows and no error appears. If the network refuses the API host, report that instead of skipping silently.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add -A && git commit -m "Add resumable feed walker, live ingest loop and backfill command"

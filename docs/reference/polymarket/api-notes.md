@@ -46,6 +46,21 @@ contract as served at `https://data-api.polymarket.com/v2/openapi.json`
   with `limit` is a `200` (the feed re-anchors silently, as the vendored spec
   warns), so the reader must keep its filters fixed itself.
 
+- 2026-12-17 (plan 1 Task 6, live ingest run): responses carry
+  `cache-control: public, max-age=300` and are served through CloudFront
+  (`x-cache: Hit from cloudfront`, `age` up to 300). The head page of the bare
+  feed (no cursor) is therefore up to 300 seconds stale: polling the same URL
+  every 10 seconds returned the same newest timestamp with `age` 11, 21, 31,
+  ... A request header `Cache-Control: no-cache` does not bypass the cache; a
+  different query string (for example another `limit`) does. Cursor pages are
+  cached the same way, but each cursor URL is new, so they are normally fresh.
+  Consequence for the scanner: the measured feed lag moves between a few
+  seconds and about 300 seconds (average around 100), and live cycles 30
+  seconds apart see the same head for up to 5 minutes. No data is lost,
+  because the watermark is the newest timestamp served and each walk goes
+  down to it minus the overlap; the cost is re-reading the overlap (about 12
+  pages of 1000 rows) per cycle.
+
 ## GET /v2/trades
 
 Parameters used by this project: `limit` (max 1000), `cursor`, `taker_only`
