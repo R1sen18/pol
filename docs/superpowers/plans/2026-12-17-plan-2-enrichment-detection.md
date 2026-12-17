@@ -500,13 +500,14 @@ git add -A && git commit -m "Add abnormally successful wallet detector"
 - Test: `tests/detect/test_wash.py`
 
 **Interfaces:**
-- Produces: `score_wash_self(cash: Decimal, cfg: DetectSettings) -> int` and `score_wash_pair(min_share: Decimal, cash: Decimal, cfg: DetectSettings) -> int` (formulas of spec 7.3, rounded half up).
+- Produces: `score_wash_self(cash: Decimal, cfg: DetectSettings) -> int` and `score_wash_pair(min_share: Decimal, cash: Decimal, cfg: DetectSettings) -> int` (formulas of spec 7.3, rounded half up; with `m = wash_pair_min_share` the share term is `25 * (min_share - m) / (1 - m)`, which is the spec's `25 * (min_share - 0.5) / 0.5` at the default 0.5).
 - Produces: `run_wash(conn: Connection, cfg: DetectSettings, day: date, now: datetime) -> DetectorResult` for one UTC day of `pair_daily`, summed over markets per `(wallet_lo, wallet_hi)`.
   - Self (`wallet_lo = wallet_hi`, cash at least `wash_self_min_cash`): `detector="wash_self"`.
   - Pair (different wallets, fills at least `wash_pair_min_fills`, cash at least `wash_pair_min_cash`, and the pair's cash divided by each wallet's total paired cash that day at least `wash_pair_min_share`; a wallet's total is the sum over all `pair_daily` rows of that day containing it, self-trade rows counted once): `detector="wash_pair"`, `min_share` is the smaller of the two shares.
   - Both: `dedup_key=f"{wallet_lo}:{wallet_hi}:{day}"`, `wallet_id=wallet_lo`, `related_wallet_id=wallet_hi`, `window_day=day`, `market_id` is the market with the most cash for the pair that day, features `n_fills`, `cash`, `share_lo`, `share_hi`, `markets`.
+  - A pair that already has a `wash_self` or `wash_pair` signal for the day stays a candidate; when it no longer meets the conditions it is scored 0 (deleted while `new`, kept with severity `low` once reviewed).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_self_score():
@@ -534,10 +535,10 @@ def test_self_trade_is_flagged(conn):
 def test_other_days_are_ignored_and_rerun_is_idempotent(conn): ...
 ```
 
-- [ ] **Step 2: Run to verify failure** (`uv run pytest tests/detect/test_wash.py -v`, expected FAIL)
-- [ ] **Step 3: Implement `wash.py`**
-- [ ] **Step 4: Verify** (`make check`, expected all pass)
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run to verify failure** (`uv run pytest tests/detect/test_wash.py -v`, expected FAIL)
+- [x] **Step 3: Implement `wash.py`**
+- [x] **Step 4: Verify** (`make check`, expected all pass)
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A && git commit -m "Add wash and self trading detector"
