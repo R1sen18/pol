@@ -50,6 +50,25 @@ def test_pair_daily_partitions(conn):
     assert list_partitions(conn, "pair_daily") == ["pair_daily_y2026m12"]
 
 
+@pytest.mark.parametrize(
+    ("keep_months", "today", "expected"),
+    [
+        (1, date(2027, 1, 1), ["trades_y2026m10", "trades_y2026m11"]),
+        (1, date(2027, 1, 31), ["trades_y2026m10", "trades_y2026m11"]),
+        (2, date(2027, 1, 31), ["trades_y2026m10"]),
+        (3, date(2027, 1, 1), []),
+        (2, date(2027, 2, 1), ["trades_y2026m10", "trades_y2026m11"]),
+    ],
+)
+def test_drop_expired_boundaries_across_the_year_end(conn, keep_months, today, expected):
+    # The month of `today` and `keep_months` full months before it stay; so do later months.
+    for m in (date(2026, 10, 1), date(2026, 11, 1), date(2026, 12, 1), date(2027, 1, 1)):
+        ensure_month_partition(conn, "trades", m)
+    ensure_month_partition(conn, "trades", date(2027, 2, 1))
+    assert drop_expired_partitions(conn, "trades", keep_months, today) == expected
+    assert "trades_y2027m02" in list_partitions(conn, "trades")
+
+
 def test_unknown_table_is_rejected(conn):
     with pytest.raises(ValueError):
         ensure_month_partition(conn, "wallets", date(2026, 12, 1))

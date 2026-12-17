@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import Connection, Engine, text
+from sqlalchemy import URL, Connection, Engine, make_url, text
 
 from polscan.partitions import PARTITIONED_TABLES, list_partitions
 from polscan.polymarket.types import TradeRow
@@ -19,6 +19,19 @@ W2 = "0x" + "22" * 20
 W3 = "0x" + "33" * 20
 TX0, TX1, TX2, TX3, TX4, TX5 = ("0x" + f"{n:02x}" * 32 for n in range(0xA0, 0xA6))
 C1, C2, C3 = ("0x" + f"{n:02x}" * 32 for n in range(0xC1, 0xC4))
+
+
+def require_test_database(url: str | URL) -> None:
+    """Raise unless the database name starts with `polscan_test`.
+
+    The fixtures drop schema `public` and truncate every table; this keeps them
+    away from the real database when POLSCAN_TEST_DATABASE_URL is set wrongly.
+    """
+    name = make_url(url).database or ""
+    if not name.startswith("polscan_test"):
+        raise RuntimeError(
+            f"refusing to use database {name!r} for tests: its name must start with 'polscan_test'"
+        )
 
 
 def one(conn: Connection, sql: str, **params) -> tuple:
@@ -45,6 +58,7 @@ def count(engine_or_conn: Engine | Connection, table: str) -> int:
 
 def truncate_all(engine: Engine) -> None:
     """Empty every table and drop all partitions, so the schema equals the migration again."""
+    require_test_database(engine.url)
     names = ", ".join(t.name for t in metadata.sorted_tables)
     with engine.begin() as c:
         c.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))

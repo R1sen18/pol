@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from helpers import truncate_all
+from helpers import require_test_database, truncate_all
 from sqlalchemy import text
 
 from polscan.config import Settings
@@ -17,7 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture(scope="session")
 def engine():
     """Fresh schema `public` in the test database, migrated to head."""
-    eng = get_engine(Settings().test_database_url)
+    url = Settings().test_database_url
+    require_test_database(url)  # the next statements drop everything in the database
+    eng = get_engine(url)
     with eng.begin() as c:
         # Dropping the schema also drops extension pg_trgm; the migration creates it again.
         c.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))

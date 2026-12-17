@@ -117,14 +117,15 @@ git add -A && git commit -m "Add project scaffold, settings and development data
 - Test: `tests/conftest.py`, `tests/factories.py`, `tests/helpers.py`, `tests/test_schema.py`, `tests/test_partitions.py`
 
 **Interfaces:**
-- Produces: `polscan.db.get_engine(url: str | None = None) -> sqlalchemy.Engine` (default `get_settings().database_url`).
+- Produces: `polscan.db.get_engine(url: str | None = None) -> sqlalchemy.Engine` (default `get_settings().database_url`). Every connection of the engine runs `SET TIME ZONE 'UTC'`, so casts of a `TIMESTAMPTZ` to `date`, `date_trunc` and the datetimes the driver returns are UTC whatever the server's default time zone is (added in review; all three plans bucket by UTC day or hour).
 - Produces: `polscan.schema.metadata` and one `sqlalchemy.Table` per table of spec section 6, named exactly: `wallets`, `markets`, `tokens`, `tags`, `market_tags`, `trades`, `wallet_token_stats`, `pair_daily`, `wallet_deposits`, `signals`, `ingest_state`, `job_runs`. Columns and keys as in spec section 6.
-- Produces: `polscan.partitions.ensure_month_partition(conn: Connection, table: str, month: datetime.date) -> None` (table is `"trades"` or `"pair_daily"`; partition name `<table>_yYYYYmMM`; no-op when it exists) and `drop_expired_partitions(conn: Connection, table: str, keep_months: int, today: datetime.date) -> list[str]` (drops partitions wholly older than `keep_months` full months before `today`'s month, returns their names).
-- Produces (tests): fixtures `engine` (session scope: drops and recreates schema `public` in the test database, runs `alembic upgrade head`), `conn` (function scope: connection in a transaction that is rolled back), `clean_db` (function scope: truncates every table after the test, for tests that commit).
+- Produces: `polscan.partitions.ensure_month_partition(conn: Connection, table: str, month: datetime.date) -> None` (table is `"trades"` or `"pair_daily"`; partition name `<table>_yYYYYmMM`; no-op when it exists) and `drop_expired_partitions(conn: Connection, table: str, keep_months: int, today: datetime.date) -> list[str]` (drops partitions wholly older than `keep_months` full months before `today`'s month, returns their names). Also public in the same module: `PARTITIONED_TABLES = ("trades", "pair_daily")`, `partition_name(table: str, month: datetime.date) -> str` and `list_partitions(conn: Connection, table: str) -> list[str]` (sorted names). The month of a `trades` row is the month of its UTC date; partition bounds are written in UTC.
+- Produces (tests): fixtures `engine` (session scope: refuses any database whose name does not start with `polscan_test`, then drops and recreates schema `public` in the test database, runs `alembic upgrade head`), `conn` (function scope: connection in a transaction that is rolled back), `clean_db` (function scope: truncates every table after the test, for tests that commit).
 - Produces (tests): `tests/factories.py` with `make_trade_row(**overrides) -> TradeRow` (added in Task 3) and database helpers that insert one row with sensible defaults and return its id: `add_wallet(conn, **cols) -> int`, `add_market(conn, **cols) -> int`, `add_token(conn, market_id, **cols) -> int`, `add_trade(conn, wallet_id, token_id, **cols) -> None` (creates the partition when missing), `add_wallet_token_stats(conn, wallet_id, token_id, **cols) -> None`, `add_pair_daily(conn, **cols) -> None`, `add_signal(conn, wallet_id, **cols) -> int` (default `dedup_key` is a fresh UUID, default detector `insider`, score 50, severity `medium`), `add_job_run(conn, job, **cols) -> int`. Further helpers: `add_deposit(conn, wallet_id, **cols) -> None`, `add_tag(conn, market_id, **cols) -> int` (upserts the tag and links it to the market), `set_ingest_state(conn, stream, **cols) -> None`. Every helper generates unique values for unique columns that the caller does not pass.
 - Produces (tests): `tests/helpers.py`, used by the tests of all three plans:
   - constants `T = 1_797_500_000` (epoch seconds), `NOW = datetime.fromtimestamp(T, UTC)`, timedeltas `SEC`, `MIN`, `HOUR`, `DAY`; wallet addresses `W1 < W2 < W3`; transaction hashes `TX0` to `TX5`; condition ids `C1` to `C3`.
   - `one(conn, sql, **params) -> tuple` (exactly one row), `all_rows(conn, sql, **params) -> list[tuple]`, `fetch_all(engine, sql, **params) -> list[tuple]`, `count(engine_or_conn, table) -> int`.
+  - `require_test_database(url) -> None` (raises `RuntimeError` unless the database name starts with `polscan_test`; the `engine` fixture and `truncate_all` call it first).
   - `truncate_all(engine) -> None` (`TRUNCATE ... RESTART IDENTITY` on every table, then drops every partition of `trades` and `pair_daily`, so that the schema again equals the migration; `clean_db` calls it), `covered_until(engine) -> int` (epoch seconds of `ingest_state('live')`), `snapshot(engine) -> dict[str, list[tuple]]`: sorted rows of `trades`, `wallet_token_stats` (without `updated_at`) and `pair_daily` with wallet addresses, token id strings and condition ids in place of surrogate ids.
   - `row(ts: int, tx: str, wallet: str, **overrides) -> TradeRow` (added in Task 3, wraps `make_trade_row`).
 
@@ -140,6 +141,18 @@ Schema details the spec table does not fix:
 - `pair_daily` key is `(day, wallet_lo, wallet_hi, market_id)` with check `wallet_lo <= wallet_hi`.
 - `signals.status` default `'new'` with a check constraint on the four values; `signals.severity` check on `low`, `medium`, `high`.
 - Foreign keys from dimension to dimension tables only (`tokens.market_id`, `market_tags`, `signals.wallet_id`); none on `trades`, `wallet_token_stats`, `pair_daily`.
+
+Column choices made while implementing (later tasks rely on them):
+- Every money, price and share column is `NUMERIC` without precision or scale (exact; a price has up to 10 decimals, a size up to 6, their product up to 16). `tokens.token_id` is `NUMERIC(78, 0)`. `trades.price`, `size`, `cash_usd` and `wallet_deposits.usdc` are `NOT NULL`.
+- `markets.condition_id` is `TEXT NOT NULL` with no length or format check: the 66-character and the 64-character form are both stored as received (lowercased by the reader).
+- `ingest_state.covered_until` and `walk_stop_ts` are `TIMESTAMPTZ NULL` that hold whole seconds; `resume_cursor` is `TEXT NULL`; `updated_at` is `TIMESTAMPTZ NOT NULL DEFAULT now()`. Code that works in epoch seconds (Task 6) converts at the database boundary with `datetime.fromtimestamp(seconds, UTC)` and `int(value.timestamp())`; the round trip is exact.
+- `markets.gamma_market_id` and `markets.event_id` are `BIGINT NULL`; `tags.id` is `INTEGER` (the Gamma id, not generated); `wallets.join_date` is `TIMESTAMPTZ NULL`; `wallets.distinct_markets` and `tokens.outcome_index` are `INTEGER NULL`.
+- Text columns from the feed and from Gamma are nullable: `wallets.name`, `wallets.pseudonym`, `markets.title`, `slug`, `event_slug`, `resolution_status`, `tokens.outcome`, `tags.label`, `tags.slug`. `tokens.market_id` is `NOT NULL`.
+- `signals`: `detector`, `dedup_key`, `wallet_id`, `score SMALLINT` (no range check) and `severity` are `NOT NULL`; `related_wallet_id`, `market_id`, `token_id`, `window_day`, `outcome` and `note` are nullable; `features JSONB NOT NULL DEFAULT '{}'`, `reasons JSONB NOT NULL DEFAULT '[]'`; `created_at` and `updated_at` are `TIMESTAMPTZ NOT NULL DEFAULT now()`. There is no `reviewed_at` column.
+- `job_runs`: `job` and `started_at` are `NOT NULL`, `finished_at` and `error` nullable, `ok BOOLEAN NOT NULL` (the row is written once, when the job ends), `stats JSONB NOT NULL DEFAULT '{}'`.
+- No triggers: an `updated_at` default applies to inserts only, so every `UPDATE` of `wallet_token_stats`, `signals` and `ingest_state` sets `updated_at` itself.
+- Constraint names: `uq_wallets_address`, `uq_markets_condition_id`, `uq_tokens_token_id`, `uq_signals_detector_dedup_key`, `ck_signals_status`, `ck_signals_severity`, `ck_pair_daily_wallet_order`.
+- `test_model_matches_migration` compares tables, columns, types, nullability, indexes, unique constraints and foreign keys. Primary keys, check constraints, server defaults and partitioning are outside what `compare_metadata` sees; change those in `schema.py` and in the migration together.
 
 - [x] **Step 1: Write the failing tests**
 
@@ -540,6 +553,7 @@ loop:
 - Guards in `run_walk`: raise `RuntimeError` after 20 consecutive empty pages, and when a page's `next_cursor` equals the cursor it was requested with.
 - `run_backfill`: with `resume=False` walks from the head with `stop_ts = now - days * 86400`. With `resume=True` it needs an `ingest_state('backfill')` row with a `resume_cursor` (otherwise it raises `ValueError`), ignores `days`, and continues from that cursor with the stored `walk_stop_ts`; on `CursorRejected` it clears the cursor and restarts from the head with the same stored `walk_stop_ts`. Job name `ingest_backfill`.
 - `run_live_loop`: runs cycles `ingest_poll_seconds` apart; an exception in a cycle is logged and the loop continues; once per UTC day, when `retention_months` is set, calls `drop_expired_partitions` for `trades` and `pair_daily`.
+- `ingest_state.covered_until` and `walk_stop_ts` are `TIMESTAMPTZ` columns (Task 2). The walker and the runner work in epoch seconds and convert when they read and write the state row: `datetime.fromtimestamp(seconds, UTC)` and `int(value.timestamp())`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -679,6 +693,7 @@ git add -A && git commit -m "Add resumable feed walker, live ingest loop and bac
 **Interfaces:**
 - Consumes: CLI commands `polscan db upgrade`, `polscan ingest run`.
 - Produces: Compose services `migrate` (runs `polscan db upgrade` once, depends on healthy `db`) and `ingest` (runs `polscan ingest run`, `restart: unless-stopped`, depends on `migrate` completing). Plans 2 and 3 add the services `enrich`, `detect` and `web` to the same file.
+- Constraint from Task 2: `polscan db upgrade` finds `alembic.ini` two directories above `src/polscan/cli.py`, and the wheel contains neither `alembic.ini` nor `migrations/`. The image must therefore hold the whole source tree (`alembic.ini`, `migrations/`, `src/`) in `/app` and keep the default editable project install of `uv sync` (no `--no-editable`, and no `.dockerignore` entry for those paths).
 
 - [ ] **Step 1: Write `Dockerfile`** (python 3.12 slim base, install with `uv sync --frozen --no-dev`, non-root user, entrypoint `polscan`) **and add the two services**, each with `POLSCAN_DATABASE_URL` pointing at the `db` service.
 
