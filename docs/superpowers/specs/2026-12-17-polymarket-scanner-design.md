@@ -1,0 +1,347 @@
+# Polymarket Scanner: Design
+
+Date: 2026-12-17
+Status: draft, awaiting owner review
+API facts this design rests on: `docs/reference/polymarket/api-notes.md`
+
+## 1. Intent
+
+Build a tool that continuously collects Polymarket trades, narrows millions of
+fills down to a short list of wallets, positions and counterparties that look
+like insider trading or trade manipulation, and lets one person browse, search
+and triage that list in a web interface.
+
+The tool produces leads for a human to judge. A signal is a statistical
+observation, never proof of wrongdoing, and the interface must say so.
+
+## 2. Decisions
+
+### Made by the owner (2026-12-17)
+
+| Topic | Decision |
+| - | - |
+| Language | Python |
+| Database | PostgreSQL |
+| Ingest scope | All trades, taker and maker rows (`taker_only=false`) |
+| Signals in version 1 | Insider-style bets; wash and self trading; abnormally successful wallets |
+| Web interface | Server-rendered Python: FastAPI, Jinja2, HTMX, one JavaScript chart library as a static file |
+| Deployment | Local Docker Compose, single user, bound to localhost, no login |
+| Workflow | All implementation is done by Claude Code agents |
+
+### Made by the planner, not confirmed by the owner
+
+Each of these can be changed before or during implementation. Changing one
+means editing this file first, then the plan that names it.
+
+| # | Call | Reason |
+| - | - | - |
+| P1 | Data source is the official public Data API v2 and Gamma API, not HTML scraping and not on-chain indexing | Public, no key, already carries wallet, price, size and transaction hash per fill |
+| P2 | Plain `httpx` client, not the official `polymarket-client` SDK | Full control over retries and cursors, responses can be replayed from recorded fixtures in tests |
+| P3 | Python 3.12 or newer, `uv`, SQLAlchemy 2 Core, Alembic, psycopg 3, Typer, pydantic-settings, pytest, ruff | Common, well documented stack; everything synchronous to keep agent-written code simple |
+| P4 | PostgreSQL 16, `trades` partitioned by month | About 57 million rows per month at the measured rate; partitions keep indexes small and make retention a `DROP` |
+| P5 | Trades reference wallets and tokens by integer surrogate ids | A 42-character address and a 78-digit token id per row would roughly double table and index size |
+| P6 | History: a separate `backfill` command, default 7 days, maximum is what the feed serves (current plus previous month) | Detectors need some resolved markets at first start; full backfill is about 57,000 requests |
+| P7 | No raw-trade retention limit by default; `RETENTION_MONTHS` setting, unset means keep everything | Owner chose "all trades"; disk use is the owner's to cap |
+| P8 | All detector thresholds and weights are settings with the defaults in section 7 | The defaults are uncalibrated heuristics and will need tuning against real results |
+| P9 | Four long-running processes (ingest, enrich, detect, web) that coordinate only through the database | Each can be developed, tested and restarted alone |
+| P10 | HTMX 2.x and Chart.js 4.x, vendored into `static/vendor` with exact version and SHA-256 recorded | No Node toolchain, works offline |
+| P11 | Search covers wallet address, wallet name or pseudonym, and market title or slug. No search by transaction hash | A transaction hash index on `trades` would add several GB per month |
+| P12 | Taker and maker role is not stored | The API has no role flag and the chosen signals do not need it |
+| P13 | Package name `polscan`, CLI command `polscan` | Short, unlikely to collide |
+
+## 3. Goals, non-goals, anti-goals
+
+Goals
+
+1. Ingest every fill of the public trade feed with no duplicates and no silent
+   gaps, surviving restarts and API errors.
+2. Keep market metadata, tags and resolutions current for every traded market.
+3. Produce scored, explained signals for the three chosen signal families.
+4. Web interface: dashboard with funnel and ingest health, signal list with
+   filters, signal detail with review status and note, wallet page, market
+   page, trade explorer, search.
+5. Every part is covered by automated tests that run without network access.
+
+Non-goals for version 1
+
+- Clustering wallets by on-chain funding source.
+- Notifications (email, chat), user accounts, remote deployment, TLS.
+- Order book data, perps, combos-specific analysis.
+- Search by transaction hash.
+- Calibrating thresholds against labeled cases.
+- Placing trades or any authenticated API use.
+
+Anti-goals
+
+- Presenting a signal as an accusation. Wording in the interface is "signal",
+  "score", "reason"; never "fraud detected" or "insider".
+- Silent data loss. A gap or a skipped transaction must be counted and visible
+  on the dashboard.
+- Hammering the API. Stay below 5 requests per second per host and honor
+  `Retry-After`.
+
+## 4. Approaches considered
+
+A. Threshold funnel: ingest only large trades (for example 100 USD and up,
+about 110,000 rows per day), then pull full history per flagged wallet. Cheap,
+but a bet split into small fills and nearly all wash trading are invisible.
+Rejected by the owner's ingest decision.
+
+B. Full feed through the Data API (chosen). About 1.9 million rows per day,
+one cursor walk, counterparties recoverable per transaction hash. Costs disk
+and needs careful deduplication because rows have no id.
+
+C. Index the exchange contracts on Polygon directly. Complete and independent
+of the API, also yields deposit senders, but needs an RPC provider, decoding of
+two position systems (CTF and Protocol V2) and is a project of its own.
+Rejected for version 1; non-goal 1 would be the reason to revisit.
+
+## 5. Architecture
+
+```
+                 +-----------------+       +------------------+
+ Data API v2 --> | ingest (walker) | ----> |                  |
+                 +-----------------+       |                  |
+ Gamma API  ---> | enrich          | <---> |   PostgreSQL     | <--- web (FastAPI)
+ Data API v2 --> | (markets,       |       |                  |
+                 |  resolutions,   |       |                  |
+                 |  wallets)       |       |                  |
+                 +-----------------+       |                  |
+                 | detect          | <---> |                  |
+                 +-----------------+       +------------------+
+```
+
+- `polscan ingest run`: loop; each cycle walks the bare trade feed from its
+  head down to the stored watermark minus an overlap and inserts new rows,
+  updating aggregates in the same transaction.
+- `polscan ingest backfill --days N`: one resumable walk into the past.
+- `polscan enrich run`: loop; fills market metadata and tags for new markets,
+  polls resolutions for markets past their end date, refreshes wallet stats
+  and deposits for wallets the detectors asked about.
+- `polscan detect run`: loop; runs the three detectors and upserts signals.
+- `polscan web`: serves the interface on `127.0.0.1:8000`.
+- `polscan db upgrade`: applies migrations.
+
+## 6. Data model
+
+Types: `ts` columns are `TIMESTAMPTZ`; money and share amounts are `NUMERIC`.
+
+| Table | Key | Content |
+| - | - | - |
+| `wallets` | `id BIGSERIAL`, `address TEXT UNIQUE` (lowercase) | `name`, `pseudonym`, `first_trade_ts`, `last_trade_ts`; enrichment: `join_date`, `distinct_markets`, `realized_pnl`, `volume_usdc`, `stats JSONB`, `stats_fetched_at`, `stats_requested_at` |
+| `markets` | `id BIGSERIAL`, `condition_id TEXT UNIQUE` | `title`, `slug`, `event_slug`, `gamma_market_id`, `event_id`, `start_date`, `end_date`, `closed`, `closed_time`, `neg_risk`, `volume_usd`, `liquidity_usd`, `resolution_status`, `resolved_at`, `last_trade_ts`, `meta_fetched_at`, `resolution_checked_at` |
+| `tokens` | `id BIGSERIAL`, `token_id NUMERIC(78,0) UNIQUE` | `market_id`, `outcome`, `outcome_index`, `resolved BOOL`, `final_price NUMERIC`, `resolved_recorded_at` |
+| `tags` | `id INT` (Gamma tag id) | `label`, `slug` |
+| `market_tags` | `(market_id, tag_id)` | |
+| `trades` (partitioned by month on `ts`) | `(ts, trade_key BYTEA)` | `tx_hash BYTEA`, `wallet_id`, `token_id` (FK `tokens.id`), `side SMALLINT` (1 buy, -1 sell), `price`, `size`, `cash_usd`; indexes `(wallet_id, ts)`, `(token_id, ts)` |
+| `wallet_token_stats` | `(wallet_id, token_id)` | `buy_shares`, `buy_cash`, `sell_shares`, `sell_cash`, `n_fills`, `first_ts`, `last_ts` |
+| `pair_daily` (partitioned by month on `day`) | `(day, wallet_lo, wallet_hi, market_id)` | `n_fills`, `shares`, `cash_usd`; `wallet_lo <= wallet_hi`, equal means self trade |
+| `wallet_deposits` | `(wallet_id, tx_hash)` | `ts`, `usdc` |
+| `signals` | `id BIGSERIAL`, `UNIQUE (detector, dedup_key)` | `wallet_id`, `related_wallet_id`, `market_id`, `token_id`, `window_day`, `score SMALLINT`, `severity`, `outcome`, `features JSONB`, `reasons JSONB`, `status`, `note`, `created_at`, `updated_at` |
+| `ingest_state` | `stream TEXT` (`live`, `backfill`) | `covered_until`, `walk_stop_ts`, `resume_cursor`, `updated_at` |
+| `job_runs` | `id BIGSERIAL` | `job`, `started_at`, `finished_at`, `ok BOOL`, `stats JSONB`, `error TEXT` |
+
+`signals.status` is one of `new`, `watching`, `dismissed`, `escalated`.
+`signals.severity` is `low` (score 30 to 49), `medium` (50 to 69), `high` (70
+and up). Signals scoring below 30 are not stored. Re-evaluating a signal
+updates score, features, reasons and outcome but never `status` or `note`. A
+stored signal that falls below 30 on re-evaluation is deleted while its
+status is `new`; a reviewed one is kept with severity `low`.
+
+## 7. Behavior
+
+### 7.1 Ingest
+
+Trade identity. Rows have no id and identical rows occur. Within one
+transaction hash, identical rows `(tx_hash, proxy_wallet, token_id, side,
+price, size)` are numbered `dup_seq = 0, 1, ...`. `trade_key` is the first 16
+bytes of SHA-256 over those six values plus `dup_seq`, with `price` and `size`
+as canonical decimal text (no exponent, no trailing zeros). Numbers are parsed
+as `Decimal`, never as `float`.
+
+Complete seconds. All rows of a transaction share one timestamp. A walk only
+commits rows of a timestamp once it has seen a row with a smaller timestamp
+(or the feed ended), so a transaction is never committed in part. Rows of the
+smallest timestamp on a page are carried to the next page.
+
+Walk. Start at the head (no cursor), follow `next_cursor`, stop after the
+first page whose smallest timestamp is below `stop_ts`, discard rows below
+`stop_ts`.
+
+- Live cycle: `stop_ts = covered_until - INGEST_OVERLAP_SECONDS` (default
+  300); on first start `covered_until` is the start time. When the walk
+  completes, `covered_until` becomes the newest timestamp it saw. Cycles
+  repeat every `INGEST_POLL_SECONDS` (default 30).
+- Backfill: `stop_ts = now - days`. After each committed page the state row
+  stores the cursor of the earliest page that still contributes carried rows.
+  `polscan ingest backfill --resume` continues an interrupted walk from that
+  cursor down to its original `stop_ts`. If the API rejects the stored cursor,
+  the walk restarts from the head; inserts are idempotent.
+
+Per committed batch, in one database transaction:
+
+1. Upsert wallets (name, pseudonym, first and last trade time), markets
+   (condition id, title, slug, event slug) and tokens (token id, outcome).
+2. Ensure the month partitions exist.
+3. Insert trades with `ON CONFLICT DO NOTHING RETURNING trade_key`.
+4. For rows actually inserted: add to `wallet_token_stats`.
+5. For transactions whose rows were all inserted in this batch: derive
+   counterparty pairs and add to `pair_daily`. Two rows: one pair. More than
+   two rows: the taker is the single row whose size equals the sum of the
+   others within 0.01 shares per other row; pairs are taker with each other
+   row. A pair's shares and cash are those of the non-taker row (with two
+   rows: the row with the larger wallet address). A transaction with one row, with no identifiable taker, or with only
+   some rows newly inserted is not paired and is counted (`unpaired_tx`,
+   `mixed_tx`).
+6. Write `ingest_state`.
+
+Each cycle writes one `job_runs` row with pages, rows fetched, rows inserted,
+`unpaired_tx`, `mixed_tx`, HTTP retries and the feed lag in seconds.
+
+HTTP. `429` and `503`: wait `Retry-After` seconds (default 5 when absent),
+then retry, at most 6 times. Other `5xx` and network errors: retry with
+exponential backoff from 1 second, at most 6 times. `4xx` other than `429`:
+raise. A failed cycle is logged in `job_runs` and the loop continues.
+
+### 7.2 Enrich
+
+- Market metadata: for markets with `meta_fetched_at IS NULL`, call Gamma
+  `/markets/keyset` with up to 100 condition ids and `closed=any`; then Gamma
+  `/events/keyset` for the event ids to store tags. A market Gamma does not
+  return keeps its feed title and gets `meta_fetched_at` set, so it is not
+  asked again for 24 hours.
+- Resolutions: for unresolved tokens of markets traded in the last 30 days,
+  call `/v2/tokens` (up to 50 token ids) for `resolved` and `final_price`,
+  then `/v2/resolutions` (up to 20 condition ids, only ids of 66 characters)
+  for `resolved_at`. Fallback for `resolved_at`: Gamma `closedTime`. A market
+  is re-checked every 10 minutes when it has no `end_date` or its `end_date`
+  is less than a day away or past, otherwise every 6 hours. Markets can
+  resolve well before their `end_date` (observed on the live API), so the end
+  date only sets the polling pace.
+- Wallets: for wallets with `stats_requested_at` newer than
+  `stats_fetched_at`, call `/v2/user-stats` and `/v2/activity`
+  (`type=DEPOSIT`, `exclude_deposits_withdrawals=false`, `start=1`) and store
+  join date, distinct markets, realized PnL, volume and deposits. Detectors
+  request stats for a wallet when it has none or they are older than 24
+  hours. A wallet the API does not know is marked as fetched; detectors then
+  fall back to the wallet's first trade time and to the number of markets it
+  traded in the scanner's own data.
+
+### 7.3 Detectors
+
+All numbers below are setting defaults (call P8). Scores are integers from 0
+to 100, rounded half up. The insider detector runs every 5 minutes, the skill
+detector once per hour, the wash detector once per UTC day for the two
+preceding days.
+
+Insider-style position (`detector = insider`, one signal per wallet and token).
+Candidates: `wallet_token_stats` rows with `buy_cash - sell_cash >= 5000`
+that changed since the last run, or whose token resolved since the last run.
+A candidate whose wallet has no stats, or stats older than 24 hours, gets
+`stats_requested_at` set and is evaluated on a later run. Points:
+
+| Feature | Rule | Points |
+| - | - | - |
+| Fresh wallet | wallet age at the first fill in this token (first fill minus `join_date`, or minus `first_trade_ts` when `join_date` is unknown): up to 1 day / 7 days / 30 days | 25 / 18 / 8 |
+| Concentration | `distinct_markets` up to 3 / up to 10 | 20 / 10 |
+| Long shot | average buy price (`buy_cash / buy_shares`) up to 0.20 / 0.40 / 0.60 | 20 / 12 / 5 |
+| Size | net cash at least 50,000 / 20,000 / 5,000 | 15 / 10 / 5 |
+| Timing | share of buy cash within 24 hours before `resolved_at` at least 0.5; else within 72 hours at least 0.5; unresolved: 0 | 10 / 5 |
+| Funding | deposits in the 48 hours before the first fill at least 0.8 times buy cash | 10 |
+
+Score is the sum (maximum 100). `outcome` is `open` while unresolved, `won`
+when `final_price = 1`, `lost` when `final_price = 0`, `split` otherwise. A
+`lost` signal's score is multiplied by 0.25.
+
+Abnormally successful wallet (`detector = skill`, one signal per wallet).
+Take the wallet's resolved tokens with `final_price` 0 or 1, net shares above
+0 and `buy_cash >= 100`; keep one per event (largest `buy_cash`). With `p` the
+average buy price of each: `expected = sum(p)`, `variance = sum(p * (1 - p))`,
+`z = (wins - expected) / sqrt(variance)`. Events are Gamma event ids; a market
+without one counts as its own event. Signal when positions are at least
+20, `z >= 3.0` and profit (`net_shares * final_price - (buy_cash -
+sell_cash)`, summed) is at least 5000. Score: `50 + 10 * (z - 3)`, clamped to
+0..100.
+
+Wash and self trading (`detector = wash_self` and `wash_pair`, one signal per
+pair and day), from `pair_daily` summed over markets for a completed UTC day:
+
+- Self: `wallet_lo = wallet_hi` with cash at least 1000. Score `60 + 40 *
+  min(1, cash / 20000)`.
+- Pair: at least 20 fills and cash at least 5000 between two different
+  wallets, and for each of the two the pair's cash is at least 0.5 of that
+  wallet's total paired cash that day. Score `50 + 25 * (min_share - 0.5) /
+  0.5 + 25 * min(1, cash / 50000)`.
+
+### 7.4 Web interface
+
+All pages server-rendered; filters and paging through HTMX partial requests;
+lists page by keyset, 50 rows.
+
+- Dashboard `/`: ingest lag and rows per hour (24 hours), last run per job,
+  `mixed_tx` and `unpaired_tx` counts, funnel (trades 24 hours, active wallets
+  24 hours, candidates evaluated, signals by severity, signals reviewed),
+  chart of signals per day by detector, top 20 wallets by highest open signal.
+- Signals `/signals`: filter by detector, severity, status, outcome, tag,
+  date range, minimum score; sort by score or time.
+- Signal `/signals/{id}`: features and reasons, the trades behind it, links to
+  wallet and market, form to set status and note.
+- Wallet `/wallets/{address}`: profile and stats, signals, positions per
+  token, chart of daily buy and sell cash, deposits, top counterparties, link
+  to the Polymarket profile.
+- Market `/markets/{condition_id}`: metadata, tags, resolution, chart of
+  hourly average trade price per outcome, largest positions, flagged wallets.
+- Trades `/trades`: filter by wallet, market, side, minimum cash, time range.
+  Without a wallet or market filter the time range is limited to 24 hours.
+- Search `/search?q=`: an address (full or prefix of at least 6 characters),
+  wallet name or pseudonym, market title or slug (trigram indexes).
+- Every page with signals shows the line: "Signals are statistical
+  indicators for manual review, not evidence of wrongdoing."
+- Wallet names, market titles and notes are untrusted text: templates escape
+  everything, there is no inline JavaScript, responses carry a
+  `Content-Security-Policy` of `default-src 'self'; img-src 'self' data:`, and
+  a `POST` with a foreign `Origin` header is refused. The interface has no
+  login, so these are its only protection against a hostile web page opened
+  in the same browser.
+
+## 8. Constraints
+
+- Code, comments, identifiers, commit messages and documentation in English.
+  No emojis, no em-dashes, ASCII punctuation only in source files.
+- Tests must pass without network access; live API tests are opt-in
+  (`pytest -m live`).
+- No secrets are needed. Configuration comes from environment variables with
+  the prefix `POLSCAN_` and a `.env` file.
+- The web interface binds to `127.0.0.1` only.
+
+## 9. Known limits and risks
+
+- Late rows: if the API serves a row more than `INGEST_OVERLAP_SECONDS` after
+  its block time, the live walk misses it. `polscan ingest backfill --days 1`
+  repairs this and can run on a schedule. Rows that arrive late inside an
+  already paired transaction are stored but not paired (`mixed_tx`).
+- Downtime longer than the feed's window (up to two months) leaves a
+  permanent gap in the bare feed.
+- The taker and pairing rules were verified on a small live sample. The live
+  contract tests re-check them; a failing check must stop pairing work, not
+  be worked around.
+- One person may use several wallets. The API merges wallets of one account in
+  `user=` reads, but separate accounts are not linked in version 1.
+- Detector defaults are heuristics. Expect false positives, especially market
+  makers and fast traders on short crypto markets in the `skill` detector.
+- The API is public but governed by Polymarket's terms of service. This tool
+  only reads; the owner is responsible for how the results are used.
+
+## 10. Delivery
+
+Three plans, each ending in working, tested software:
+
+1. `docs/superpowers/plans/2026-12-17-plan-1-foundation-ingestion.md`
+2. `docs/superpowers/plans/2026-12-17-plan-2-enrichment-detection.md`
+3. `docs/superpowers/plans/2026-12-17-plan-3-web-interface.md`
+
+Plan 1 creates the complete database schema and the test factories for every
+table. Plans 2 and 3 both depend on plan 1 only and can run in parallel after
+it: plan 3 is built and tested against seeded data. Both add services to
+`docker-compose.yml` and sections to `README.md`; whoever merges second
+resolves those two small conflicts by keeping both additions.

@@ -1,0 +1,129 @@
+# Polymarket API notes (verified 2026-12-17)
+
+Everything in this file was read from the official docs or observed on the live
+API on 2026-12-17. The API changes often (the predictions changelog had entries
+on Dec 9, 11 and 15, 2026). Before relying on a detail, re-check it with the
+live contract tests (`pytest -m live`) and the changelog:
+https://docs.polymarket.com/changelog/predictions.md
+
+Docs index for agents: https://docs.polymarket.com/llms.txt (every page is
+available as Markdown by appending `.md` to its URL).
+
+## Hosts
+
+| Host | Use | Auth |
+| - | - | - |
+| `https://data-api.polymarket.com/v2` | trades, activity, tokens, resolutions, user stats | none |
+| `https://gamma-api.polymarket.com` | market and event metadata, tags, public profiles | none |
+
+Data API v1 (routes without `/v2`, offset pagination, camelCase) was retired on
+2026-11-02. Do not use it. Older tutorials and most training data describe v1.
+
+The vendored spec `data-api-v2.openapi.json` in this folder is the Data API v2
+contract as served at `https://data-api.polymarket.com/v2/openapi.json`
+(declared license: MIT).
+
+## Data API v2 conventions
+
+- Envelope: `{"data": ..., "pagination": {"limit", "offset", "has_more", "next_cursor"}}`.
+- Pagination is cursor-only. Follow `pagination.next_cursor` until it is `null`.
+  Sending `offset` is a `400`. `limit` applies to the first page only.
+- Re-send identical filters on every page of `/v2/trades` and `/v2/activity`.
+- Field names are snake_case. Amounts are JSON numbers. `size` is shares,
+  fields ending in `_usdc` are USD.
+- `outcome_index: 999` means the outcome could not be labeled.
+- Errors are JSON: `{"error", "code", "retryable", "trace_id"}`. `429` and `503`
+  carry `Retry-After` (seconds).
+
+## GET /v2/trades
+
+Parameters used by this project: `limit` (max 1000), `cursor`, `taker_only`
+(default `true`; `false` adds the maker rows), `user`, `condition`.
+
+- No filter ("bare feed"): all trades on the platform, newest first, covering
+  only the current month plus the previous month. `start` and `end` are ignored.
+- `condition=` (up to 20 ids) or `event_id=`: fixed three-year window.
+- `user=`: honors `start`/`end`; `start=1` asks for full history.
+
+Row fields: `proxy_wallet`, `side` (`BUY`/`SELL`), `token_id`, `condition_id`,
+`size`, `price`, `timestamp` (block time, epoch seconds), `title`, `slug`,
+`icon`, `event_slug`, `outcome`, `outcome_index`, `name`, `pseudonym`, `bio`,
+`profile_image`, `profile_image_optimized`, `transaction_hash`.
+
+Observed on the live feed:
+
+- Rows are sorted by `timestamp` descending.
+- There is no trade id. With `taker_only=false`, fully identical rows occur
+  (7 in a sample of 1000). A unique key needs an ordinal among identical rows.
+- With `taker_only=false`, a sample of 90 transactions had exactly one taker
+  row each, every taker row also appeared unchanged in the both-sides feed, and
+  the taker row's `size` equaled the sum of the other rows' sizes.
+- Rows carry no taker/maker flag. In a two-row transaction the taker cannot be
+  told apart from the maker by size.
+- `price` has up to 10 decimal places, `size` up to 6. Parse JSON numbers as
+  `Decimal`, never as `float`.
+- `token_id` is a decimal string of up to 78 digits.
+- `condition_id` is normally 66 characters (`0x` + 64 hex). A 64-character
+  value (`0x` + 62 hex) was seen once; `/v2/resolutions` rejects that form with
+  a `400` for the whole batch, `/v2/tokens` accepts both.
+- Volume (single sample, Thursday 11:00 UTC): about 21.7 rows per second with
+  `taker_only=false` (about 1.9 million rows per day), about 8.7 per second
+  with `taker_only=true`. Median row value 4.80 USD. A 1000-row page is about
+  790 KB raw and 94 KB gzip-compressed.
+
+## Other Data API v2 routes used
+
+- `GET /v2/tokens?token_id=` (up to 50) or `?condition=` (up to 10): per token
+  `condition_id` (66-character form), `outcome`, `outcome_index`, `resolved`,
+  `final_price` (0 lost, 1 won, fractions for split payouts, `null` while
+  unresolved), `closed`, `title`, `market_slug`, `event_id`, `event_slug`,
+  `neg_risk`, `module`. Unknown ids are simply absent.
+- `GET /v2/resolutions?condition=` (up to 20): `status`, `resolved_at`
+  (RFC 3339), `payouts`, `reporter`, `was_disputed`.
+- `GET /v2/user-stats?user=`: `join_date` (epoch seconds or `null`), `trades`
+  (count of DISTINCT MARKETS, not fills), `biggest_win`, `all_time_pnl` object
+  with `realized_pnl`, `volume_usdc`, `trade_count` and more. Unknown wallet:
+  `data: null`.
+- `GET /v2/activity?user=`: user-anchored feed. `type=DEPOSIT,WITHDRAWAL` rows
+  are returned only with `exclude_deposits_withdrawals=false`. Deposit rows
+  carry `timestamp`, `usdc_size`, `transaction_hash` but no sender address.
+- `GET /v2/status`: data freshness (`serving.lag_seconds`, about 5 seconds
+  when probed). Not called in version 1; the scanner measures lag as the time
+  since the newest row it received.
+
+## Gamma API routes used
+
+- `GET /markets/keyset?condition_ids=<id>&condition_ids=<id>...&closed=any&limit=100`
+  returns `{"markets": [...], "next_cursor"?}`. At most 100 ids per filter,
+  `limit` max 100. `closed=any` requires an identifier filter. Market fields
+  used: `id`, `conditionId`, `question`, `slug`, `startDate`, `endDate`,
+  `closed`, `closedTime`, `negRisk`, `volumeNum`, `liquidityNum`,
+  `resolutionStatus` (`active`, `resolved`, ...), `events[0].id`,
+  `events[0].slug`. Not every condition id seen in trades is listed in Gamma
+  (4 of 5 in one probe).
+- `GET /events/keyset?id=<id>&closed=any&limit=100` returns
+  `{"events": [...], "next_cursor"}`; each event has `tags` with `id`, `label`,
+  `slug`. Gamma `category` fields were `null` in the probe; use tags.
+- `GET /public-profile?address=`: `createdAt`, `proxyWallet`, `name`,
+  `pseudonym`, `verifiedBadge`. `404` when no profile exists.
+
+## Rate limits (docs, Cloudflare, per IP)
+
+| Route | Limit |
+| - | - |
+| all `/v2` Data API routes together | 800 requests / 10 s |
+| `/v2/trades` | 300 requests / 10 s |
+| `/v2/activity` | 200 requests / 10 s |
+| Gamma `/markets` | 300 requests / 10 s |
+| Gamma `/events` | 500 requests / 10 s |
+
+The scanner needs a small fraction of these. Stay below 5 requests per second
+per host anyway.
+
+## Not used, and why
+
+- WebSocket market channel: needs explicit token subscriptions; the bare trade
+  feed lags the chain by about 5 seconds, which is enough.
+- CLOB API: order books and authenticated account data only.
+- On-chain indexing: the Data API already serves settled fills. Sender
+  addresses of deposits would need it; that is out of scope for version 1.
