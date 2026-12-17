@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import Connection, and_, literal_column
+from sqlalchemy import Connection, and_, literal_column, select
 from sqlalchemy.dialects.postgresql import insert
 
 from polscan.schema import signals as signals_table
@@ -122,20 +122,24 @@ def upsert_signals(conn: Connection, signals: Sequence[Signal], now: datetime) -
             else:
                 counts.updated += 1
             continue
-        deleted = conn.execute(
-            signals_table.delete()
-            .where(key, signals_table.c.status == "new")
-            .returning(signals_table.c.id)
+        # Lock the stored row before deciding, so the status read here is the committed one and
+        # a reviewer's change cannot land between the decision and the statement carrying it out.
+        stored = conn.execute(
+            select(signals_table.c.id, signals_table.c.status).where(key).with_for_update()
         ).first()
-        if deleted is not None:
-            counts.deleted += 1
+        if stored is None:
             continue
-        updated = conn.execute(
-            signals_table.update()
-            .where(key, signals_table.c.status != "new")
-            .values(**_values(s, "low", now))
-            .returning(signals_table.c.id)
-        ).first()
-        if updated is not None:
-            counts.updated += 1
+        if stored.status == "new":
+            # The status condition is repeated: the lock only holds inside a transaction.
+            counts.deleted += conn.execute(
+                signals_table.delete().where(
+                    signals_table.c.id == stored.id, signals_table.c.status == "new"
+                )
+            ).rowcount
+        else:
+            counts.updated += conn.execute(
+                signals_table.update()
+                .where(signals_table.c.id == stored.id)
+                .values(**_values(s, "low", now))
+            ).rowcount
     return counts
