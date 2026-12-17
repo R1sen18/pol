@@ -19,6 +19,7 @@
 - Database tests run against real PostgreSQL 16 at `POLSCAN_TEST_DATABASE_URL`; no SQLite, no mocks of the database.
 - Stay below 5 requests per second per host; honor `Retry-After`.
 - All settings come from environment variables with prefix `POLSCAN_`.
+- Test layout: pytest runs with `pythonpath = ["tests"]` and `--import-mode=importlib` (set in `pyproject.toml`). Shared test modules live directly in `tests/` and are imported as plain modules (`from helpers import ...`, `from factories import ...`, `from ingest_fakes import ...`, `from enrich_fakes import ...`); test directories have no `__init__.py`; helper module names are unique across the whole `tests/` tree.
 - A task is done when `uv run ruff check . && uv run ruff format --check . && uv run pytest` passes and the work is committed.
 - Commit messages: imperative subject line, no tool signature lines such as "Generated with ...".
 
@@ -46,7 +47,7 @@
   - `test_database_url: str = "postgresql+psycopg://polscan:polscan@localhost:5432/polscan_test"`
   - `data_api_base: str = "https://data-api.polymarket.com/v2"`
   - `gamma_api_base: str = "https://gamma-api.polymarket.com"`
-  - `http_min_interval_seconds: float = 0.2`
+  - `http_min_interval_seconds: float = 0.5` (each process throttles on its own; ingest and enrich both call `data-api.polymarket.com`, and 0.5 keeps their sum below 5 requests per second)
   - `http_max_retries: int = 6`
   - `ingest_poll_seconds: int = 30`
   - `ingest_overlap_seconds: int = 300`
@@ -497,7 +498,7 @@ git add -A && git commit -m "Add idempotent batch store with wallet and pair agg
 **Files:**
 - Create: `src/polscan/jobs.py`, `src/polscan/ingest/walker.py`, `src/polscan/ingest/runner.py`
 - Modify: `src/polscan/cli.py` (`polscan ingest run`, `polscan ingest backfill --days N`, `polscan ingest backfill --resume`)
-- Test: `tests/ingest/fakes.py`, `tests/test_jobs.py`, `tests/ingest/test_walker.py`, `tests/ingest/test_runner.py`
+- Test: `tests/ingest_fakes.py`, `tests/test_jobs.py`, `tests/ingest/test_walker.py`, `tests/ingest/test_runner.py`
 
 **Interfaces:**
 - Consumes: `store_batch`, `BatchStats`, `TradePage`, `TradeRow`, `CursorRejected`, `DataApi`, fixtures `engine`, `clean_db`.

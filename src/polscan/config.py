@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     test_database_url: str = "postgresql+psycopg://polscan:polscan@localhost:5432/polscan_test"
     data_api_base: str = "https://data-api.polymarket.com/v2"
     gamma_api_base: str = "https://gamma-api.polymarket.com"
-    http_min_interval_seconds: float = 0.2
+    http_min_interval_seconds: float = 0.5
     http_max_retries: int = 6
     ingest_poll_seconds: int = 30
     ingest_overlap_seconds: int = 300
