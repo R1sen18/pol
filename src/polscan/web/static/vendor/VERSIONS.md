@@ -19,3 +19,6 @@ Tarball integrity (npm `dist.integrity`):
 vendored, so browser developer tools report it missing. That is harmless.
 
 Check: `cd src/polscan/web/static/vendor && sha256sum htmx.min.js chart.umd.js`
+
+Licenses: `chart.js` is MIT, `htmx.org` is 0BSD. The texts are in
+`LICENSES.md` next to this file.

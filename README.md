@@ -67,6 +67,13 @@ in a `docker-compose.override.yml` (repeat `POLSCAN_DATABASE_URL` there,
 because Compose replaces the whole `environment` block of a service that
 sets its own).
 
+If `docker compose up` reports that `migrate` did not complete successfully,
+read its output with `docker compose logs migrate`. A `Connection refused` on
+the very first start means the database was still initializing; run
+`docker compose up -d` again. The health check of `db` asks over TCP to
+prevent this (an earlier version asked over the unix socket, which the
+image's temporary initialization server already answers).
+
 ## Ingest
 
 ### Live loop
@@ -438,3 +445,15 @@ uv run polscan enrich run
 uv run polscan detect run
 uv run polscan detect run --once --full    # after a backfill
 ```
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for how to report a vulnerability and for
+what the tool does and does not protect against.
+
+## License
+
+polscan is released under the MIT License, see [LICENSE](LICENSE). The
+vendored front-end files `htmx.min.js` and `chart.umd.js` keep their own
+licenses, see
+[src/polscan/web/static/vendor/LICENSES.md](src/polscan/web/static/vendor/LICENSES.md).
