@@ -92,7 +92,7 @@ Expected: FAIL (package `polscan` does not exist).
 
 - [x] **Step 4: Write `scripts/dev_db.sh` and `docker-compose.yml`**
 
-`docker-compose.yml`: service `db` (`postgres:16`, user, password and database `polscan`, named volume, port `127.0.0.1:5432:5432`, healthcheck with `pg_isready`).
+`docker-compose.yml`: service `db` (`postgres:16`, user, password and database `polscan`, named volume, port `127.0.0.1:5432:5432`, healthcheck with `pg_isready -h 127.0.0.1`: over TCP, because on its first start the image initializes the database on a temporary server that answers on the unix socket only; a socket check would report it ready and `migrate` would find port 5432 closed. Changed on 2026-12-21 after a first start failed that way).
 `scripts/dev_db.sh` (idempotent, exit code 0 on success): if `docker compose` can reach a daemon, `docker compose up -d --wait db`; otherwise start the locally installed cluster (`service postgresql start`). In both cases ensure role `polscan` (password `polscan`, `CREATEDB`) and databases `polscan` and `polscan_test` owned by it exist, then print the two URLs.
 
 - [x] **Step 5: Verify**
