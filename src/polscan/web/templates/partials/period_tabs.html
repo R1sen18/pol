@@ -1,0 +1,6 @@
+{#- Links to the periods a statistics page offers; `period_url` maps days to a URL. -#}
+<nav class="tabs" aria-label="Period">
+  {% for d in windows %}
+  <a href="{{ period_url(d) }}"{% if d == days %} aria-current="page"{% endif %}>{{ d }} {{ "day" if d == 1 else "days" }}</a>
+  {% endfor %}
+</nav>

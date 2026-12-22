@@ -1,0 +1,23 @@
+{#- Markets with their volume in a period (`markets`: rows of `queries.stats.top_markets`). -#}
+<table class="sortable">
+  <thead>
+    <tr>
+      <th data-sort="text">Market</th>
+      <th class="num" data-sort="num">Volume</th>
+      <th class="num" data-sort="num">Trade rows</th>
+      <th class="num" data-sort="num">Open signals</th>
+      <th data-sort="text">State</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for m in markets %}
+    <tr>
+      <td><a href="/markets/{{ m.condition_id }}">{{ m.title or (m.condition_id | short_addr) }}</a></td>
+      <td class="num" data-value="{{ m.volume }}">{{ m.volume | num }}</td>
+      <td class="num" data-value="{{ m.trade_rows }}">{{ m.trade_rows | num }}</td>
+      <td class="num" data-value="{{ m.open_signals }}">{{ m.open_signals | num }}</td>
+      <td>{{ "closed" if m.closed else "open" }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>

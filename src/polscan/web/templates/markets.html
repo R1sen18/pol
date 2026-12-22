@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Markets{% endblock %}
+{% block content %}
+<h1>Markets by volume{% if tag %}: {{ tag_label or tag }}{% endif %}</h1>
+<p class="disclaimer">Signals are statistical indicators for manual review, not evidence of wrongdoing.</p>
+{% with period_url = period_url %}{% include "partials/period_tabs.html" %}{% endwith %}
+<form class="filters" action="/markets" method="get">
+  <input type="hidden" name="days" value="{{ days }}">
+  <label>Tag (slug)
+    <input type="text" name="tag" value="{{ tag or '' }}" maxlength="200">
+  </label>
+  <button type="submit">Apply</button>
+</form>
+{% if markets %}
+<p class="note">The {{ limit }} markets with the highest volume in the last {{ days }} {{ "day" if days == 1 else "days" }}
+  (UTC days, today included). Volume counts the shares matched.</p>
+{% include "partials/market_volume_table.html" %}
+{% else %}
+<p class="empty">No markets{% if tag %} with the tag "{{ tag }}"{% endif %} were traded in this period.</p>
+{% endif %}
+{% endblock %}

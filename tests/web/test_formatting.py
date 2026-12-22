@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
-from polscan.web.formatting import ago, pct, shares, short_addr, ts, usd
+from polscan.web.formatting import ago, compact, num, pct, shares, short_addr, ts, usd
 
 
 def test_filters():
@@ -40,3 +40,12 @@ def test_ago():
     assert ago(now - timedelta(hours=5, minutes=1), now) == "5 h ago"
     assert ago(now - timedelta(days=2, hours=3), now) == "2 days ago"
     assert ago(None, now) == "n/a"
+
+
+def test_counts_and_short_numbers():
+    assert num(1234567) == "1,234,567" and num(Decimal("1234.5")) == "1,235" and num(None) == "n/a"
+    assert num(0) == "0" and num(Decimal("-0.2")) == "0"
+    assert compact(999) == "999" and compact(Decimal("999.4")) == "999"
+    assert compact(1234) == "1.2K" and compact(2_500_000) == "2.5M"
+    assert compact(Decimal("239342061")) == "239.3M" and compact(3_100_000_000) == "3.1B"
+    assert compact(0) == "0" and compact(None) == "n/a" and compact(-1500) == "-1.5K"

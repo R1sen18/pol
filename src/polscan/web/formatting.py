@@ -29,6 +29,24 @@ def shares(value: Decimal | None) -> str:
     return f"{_rounded(value, CENT):,.2f}"
 
 
+def num(value: Decimal | int | None) -> str:
+    """A count or amount without decimals: `1234567.8` to `1,234,568`."""
+    if value is None:
+        return MISSING
+    return f"{_rounded(Decimal(value), Decimal(1)):,}"
+
+
+def compact(value: Decimal | int | None) -> str:
+    """A large number in short form: `1234` to `1.2K`, `2500000` to `2.5M`, `999` to `999`."""
+    if value is None:
+        return MISSING
+    amount = Decimal(value)
+    for limit, suffix in ((Decimal(10**9), "B"), (Decimal(10**6), "M"), (Decimal(10**3), "K")):
+        if abs(amount) >= limit:
+            return f"{_rounded(amount / limit, TENTH)}{suffix}"
+    return f"{_rounded(amount, Decimal(1))}"
+
+
 def pct(value: Decimal | None) -> str:
     """A fraction as a percentage with one decimal: `0.4567` to `45.7%`."""
     if value is None:
@@ -70,6 +88,8 @@ def ago(value: datetime | None, now: datetime | None = None) -> str:
 FILTERS = {
     "usd": usd,
     "shares": shares,
+    "num": num,
+    "compact": compact,
     "pct": pct,
     "short_addr": short_addr,
     "ts": ts,

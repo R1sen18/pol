@@ -104,14 +104,20 @@ def test_base_template_has_no_inline_script(client):
 
 def test_base_template_loads_scripts_deferred(client):
     text = client.get("/nope").text
-    for name in ("vendor/htmx.min.js", "vendor/chart.umd.js", "charts.js"):
+    for name in ("vendor/htmx.min.js", "vendor/chart.umd.js", "charts.js", "sort.js"):
         assert re.search(rf'<script src="/static/{re.escape(name)}" defer></script>', text)
 
 
 def test_base_template_has_navigation_and_search(client):
     text = client.get("/nope").text
-    for label in ("Dashboard", "Signals", "Trades"):
-        assert label in text
+    for path, label in (
+        ("/", "Dashboard"),
+        ("/signals", "Signals"),
+        ("/trades", "Trades"),
+        ("/markets", "Markets"),
+        ("/stats", "Statistics"),
+    ):
+        assert f'<a href="{path}">{label}</a>' in text
     assert re.search(r'<form[^>]*action="/search"[^>]*method="get"', text)
     assert 'name="q"' in text
 
