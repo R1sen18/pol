@@ -195,6 +195,19 @@ pair_daily = Table(
     postgresql_partition_by="RANGE (day)",
 )
 
+# Trade rows per market and UTC day. Every fill is stored once for the taker and once for
+# each maker, so the shares matched (the figure Polymarket reports as volume) are half of
+# `shares`.
+market_daily = Table(
+    "market_daily",
+    metadata,
+    Column("day", Date, nullable=False),
+    Column("market_id", BigInteger, nullable=False),
+    Column("n_rows", Integer, nullable=False, server_default=text("0")),
+    _amount("shares"),
+    PrimaryKeyConstraint("day", "market_id"),
+)
+
 wallet_deposits = Table(
     "wallet_deposits",
     metadata,

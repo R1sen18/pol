@@ -42,6 +42,12 @@ def test_stores_rows_dimensions_and_stats(conn):
         1,
         Decimal("3.0"),
     )
+    # Every stored row counts: the taker row and the maker row of the fill.
+    assert one(conn, "SELECT CAST(day AS text), n_rows, shares FROM market_daily") == (
+        "2026-12-17",
+        2,
+        Decimal("20"),
+    )
 
 
 def test_second_store_of_same_batch_changes_nothing(conn):
@@ -52,6 +58,52 @@ def test_second_store_of_same_batch_changes_nothing(conn):
     assert _count(conn, "trades") == 2
     assert conn.execute(text("SELECT sum(n_fills) FROM wallet_token_stats")).scalar_one() == 2
     assert conn.execute(text("SELECT sum(n_fills) FROM pair_daily")).scalar_one() == 1
+    assert all_rows(conn, "SELECT n_rows, shares FROM market_daily") == [(2, Decimal("20"))]
+
+
+def test_market_daily_has_one_row_per_market_and_utc_day(conn):
+    day = 86_400
+    rows = [
+        make_trade_row(
+            proxy_wallet=w,
+            side=side,
+            condition_id=c,
+            token_id=token,
+            size=size,
+            timestamp=1_797_500_000 + offset,
+            transaction_hash=tx_hash,
+        )
+        for c, token, size, offset, tx_hash in (
+            (C1, "1", Decimal("10"), 0, TX0),
+            (C1, "2", Decimal("2.5"), 60, TX1),  # the other token of the same market
+            (C1, "1", Decimal("4"), day, TX2),
+            (C2, "3", Decimal("7"), 0, "0x" + "9" * 64),
+        )
+        for w, side in ((W1, "BUY"), (W2, "SELL"))
+    ]
+    store_batch(conn, rows)
+    assert all_rows(
+        conn,
+        "SELECT CAST(d.day AS text), m.condition_id, d.n_rows, d.shares FROM market_daily d "
+        "JOIN markets m ON m.id = d.market_id ORDER BY 1, 2",
+    ) == [
+        ("2026-12-17", C1, 4, Decimal("25.0")),
+        ("2026-12-17", C2, 2, Decimal("14")),
+        ("2026-12-18", C1, 2, Decimal("8")),
+    ]
+    # The aggregate equals the trades it was built from.
+    assert one(conn, "SELECT sum(n_rows), sum(shares) FROM market_daily") == one(
+        conn, "SELECT count(*), sum(size) FROM trades"
+    )
+
+
+def test_market_daily_counts_only_rows_inserted_now(conn):
+    # A transaction seen in two parts ("mixed"): each row is counted once.
+    taker = make_trade_row(proxy_wallet=W1, size=Decimal("10"))
+    maker = make_trade_row(proxy_wallet=W2, side="SELL", size=Decimal("10"))
+    store_batch(conn, [taker])
+    assert store_batch(conn, [taker, maker]).mixed_tx == 1
+    assert all_rows(conn, "SELECT n_rows, shares FROM market_daily") == [(2, Decimal("20"))]
 
 
 def test_pair_is_ordered_by_wallet_id_not_address(conn):
@@ -376,6 +428,10 @@ def test_session_time_zone_does_not_move_days_or_months(conn):
     assert _count(conn, "trades_y2026m12") == 2 and _count(conn, "trades_y2027m01") == 2
     assert all_rows(conn, "SELECT CAST(day AS text) FROM pair_daily_y2026m12") == [("2026-12-31",)]
     assert all_rows(conn, "SELECT CAST(day AS text) FROM pair_daily_y2027m01") == [("2027-01-01",)]
+    assert all_rows(conn, "SELECT CAST(day AS text) FROM market_daily ORDER BY 1") == [
+        ("2026-12-31",),
+        ("2027-01-01",),
+    ]
 
 
 def _identity(r):

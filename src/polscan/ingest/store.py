@@ -3,9 +3,9 @@
 Every table gets one set-based statement per batch. Concurrent callers (the live
 loop and a backfill run in separate processes) take row locks in one global
 order: wallets, markets, tokens, partitions, trades, wallet_token_stats,
-pair_daily, and inside each table in key order (the `ORDER BY` of each
-`INSERT ... SELECT`). Two transactions that each call `store_batch` once
-therefore wait for each other but cannot deadlock.
+market_daily, pair_daily, and inside each table in key order (the `ORDER BY`
+of each `INSERT ... SELECT`). Two transactions that each call `store_batch`
+once therefore wait for each other but cannot deadlock.
 """
 
 from collections import defaultdict
@@ -261,6 +261,21 @@ _ADD_WALLET_TOKEN_STATS = text(
     """
 )
 
+_ADD_MARKET_DAILY = text(
+    """
+    INSERT INTO market_daily AS d (day, market_id, n_rows, shares)
+    SELECT day, market_id, count(*), sum(size)
+    FROM unnest(
+        CAST(:day AS date[]), CAST(:market_id AS bigint[]), CAST(:size AS numeric[])
+    ) AS u(day, market_id, size)
+    GROUP BY 1, 2
+    ORDER BY 1, 2
+    ON CONFLICT (day, market_id) DO UPDATE SET
+        n_rows = d.n_rows + EXCLUDED.n_rows,
+        shares = d.shares + EXCLUDED.shares
+    """
+)
+
 _ADD_PAIR_DAILY = text(
     """
     INSERT INTO pair_daily AS p (day, wallet_lo, wallet_hi, market_id, n_fills, shares, cash_usd)
@@ -304,10 +319,18 @@ def store_batch(conn: Connection, rows: Sequence[TradeRow]) -> BatchStats:
     if not inserted:
         return stats
 
-    # Step 4: wallet_token_stats for the inserted rows only.
+    # Step 4: wallet_token_stats and market_daily for the inserted rows only.
     params = _trade_params(inserted, wallet_ids, token_ids)
     del params["trade_key"], params["tx_hash"]
     conn.execute(_ADD_WALLET_TOKEN_STATS, params)
+    conn.execute(
+        _ADD_MARKET_DAILY,
+        {
+            "day": [_utc(k.row.timestamp).date() for k in inserted],
+            "market_id": [market_ids[k.row.condition_id] for k in inserted],
+            "size": [k.row.size for k in inserted],
+        },
+    )
 
     # Step 5: pairs of transactions whose rows were all inserted now.
     by_tx: dict[str, list[KeyedTrade]] = defaultdict(list)

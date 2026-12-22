@@ -8,6 +8,7 @@ from factories import (
     add_deposit,
     add_job_run,
     add_market,
+    add_market_daily,
     add_pair_daily,
     add_signal,
     add_tag,
@@ -44,6 +45,7 @@ EXPECTED = {
     "trades",
     "wallet_token_stats",
     "pair_daily",
+    "market_daily",
     "wallet_deposits",
     "signals",
     "ingest_state",
@@ -75,6 +77,7 @@ def test_factories_fill_every_table(conn):
     add_trade(conn, wallet, token, ts=T, tx_hash=TX1)
     add_wallet_token_stats(conn, wallet, token, buy_shares=Decimal("10"))
     add_pair_daily(conn, market_id=market)
+    add_market_daily(conn, market)
     add_deposit(conn, wallet, tx_hash=TX2)
     tag = add_tag(conn, market, label="Sports")
     assert add_tag(conn, market, id=tag, label="Sport") == tag

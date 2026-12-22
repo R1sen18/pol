@@ -21,6 +21,7 @@ from polscan.polymarket.types import TradeRow
 from polscan.schema import (
     ingest_state,
     job_runs,
+    market_daily,
     market_tags,
     markets,
     pair_daily,
@@ -122,6 +123,13 @@ def add_pair_daily(conn, **cols) -> None:
         cols.setdefault("cash_usd", Decimal("5"))
         ensure_month_partition(c, "pair_daily", cols["day"])
         _insert(c, pair_daily, cols)
+
+
+def add_market_daily(conn, market_id: int, **cols) -> None:
+    cols.setdefault("day", NOW.date())
+    cols.setdefault("n_rows", 2)
+    cols.setdefault("shares", Decimal("20"))
+    _insert(conn, market_daily, {"market_id": market_id, **cols})
 
 
 def add_deposit(conn, wallet_id: int, **cols) -> None:

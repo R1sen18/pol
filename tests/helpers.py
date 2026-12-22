@@ -101,11 +101,16 @@ _SNAPSHOT_SQL = {
         JOIN markets m ON m.id = p.market_id
         ORDER BY 1, 2, 3, 4, 5, 6, 7
     """,
+    "market_daily": """
+        SELECT d.day, m.condition_id, d.n_rows, d.shares
+        FROM market_daily d JOIN markets m ON m.id = d.market_id
+        ORDER BY 1, 2, 3, 4
+    """,
 }
 
 
 def snapshot(engine: Engine) -> dict[str, list[tuple]]:
-    """Sorted rows of trades, wallet_token_stats and pair_daily, without surrogate ids."""
+    """Sorted rows of trades and the three aggregates kept with them, without surrogate ids."""
     with engine.connect() as c:
         return {table: all_rows(c, sql) for table, sql in _SNAPSHOT_SQL.items()}
 
