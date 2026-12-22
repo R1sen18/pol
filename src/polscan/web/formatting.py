@@ -37,14 +37,21 @@ def num(value: Decimal | int | None) -> str:
 
 
 def compact(value: Decimal | int | None) -> str:
-    """A large number in short form: `1234` to `1.2K`, `2500000` to `2.5M`, `999` to `999`."""
+    """A large number in short form: `1234` to `1.2K`, `2500000` to `2.5M`, `999` to `999`.
+
+    The unit is chosen after rounding, so `999950` is `1.0M` and never `1000.0K`.
+    """
     if value is None:
         return MISSING
     amount = Decimal(value)
-    for limit, suffix in ((Decimal(10**9), "B"), (Decimal(10**6), "M"), (Decimal(10**3), "K")):
-        if abs(amount) >= limit:
-            return f"{_rounded(amount / limit, TENTH)}{suffix}"
-    return f"{_rounded(amount, Decimal(1))}"
+    whole = _rounded(amount, Decimal(1))
+    if abs(whole) < 1000:
+        return f"{whole}"
+    for limit, suffix in ((10**3, "K"), (10**6, "M")):
+        short = _rounded(amount / limit, TENTH)
+        if abs(short) < 1000:
+            return f"{short}{suffix}"
+    return f"{_rounded(amount / 10**9, TENTH)}B"
 
 
 def pct(value: Decimal | None) -> str:

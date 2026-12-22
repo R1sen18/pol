@@ -12,7 +12,7 @@ import sys
 
 import httpx
 
-PAGES = ("/", "/signals", "/trades", "/search?q=test", "/healthz")
+PAGES = ("/", "/signals", "/trades", "/markets", "/stats", "/search?q=test", "/healthz")
 LINKS = (
     re.compile(r'href="(/signals/\d+)"'),
     re.compile(r'href="(/wallets/[^"]+)"'),

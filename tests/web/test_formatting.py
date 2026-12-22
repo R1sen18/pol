@@ -49,3 +49,7 @@ def test_counts_and_short_numbers():
     assert compact(1234) == "1.2K" and compact(2_500_000) == "2.5M"
     assert compact(Decimal("239342061")) == "239.3M" and compact(3_100_000_000) == "3.1B"
     assert compact(0) == "0" and compact(None) == "n/a" and compact(-1500) == "-1.5K"
+    # The unit follows the rounded value.
+    assert compact(Decimal("999.5")) == "1.0K" and compact(999_950) == "1.0M"
+    assert compact(999_949) == "999.9K" and compact(-999_950) == "-1.0M"
+    assert compact(950_000) == "950.0K" and compact(999_950_000) == "1.0B"

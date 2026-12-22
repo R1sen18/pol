@@ -1,6 +1,7 @@
 """Statistics queries: volume by tag, per day and per market, and signals by tag.
 
-Volume is read from `market_daily`, never from `trades`. That table holds the sum of the
+Volume is read from `market_daily`, never from `trades`. The page queries share one
+aggregation of the window (`_per_market`). That table holds the sum of the
 sizes of all trade rows; every fill is stored once for the taker and once for each maker, so
 the shares matched are half of that sum. Polymarket reports the same figure as the volume of
 a market (see `docs/reference/polymarket/api-notes.md`).
@@ -12,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
-from sqlalchemy import Connection, and_, exists, func, not_, or_, select
+from sqlalchemy import Connection, and_, column, exists, func, not_, or_, select, table, text
 
 from polscan.schema import market_daily, market_tags, markets, signals, tags
 from polscan.web.queries.signals import OPEN_STATUSES
@@ -97,22 +98,30 @@ def _volume(shares) -> Decimal:
     return Decimal(shares or 0) / 2
 
 
-def _per_market(days: int, now: datetime):
-    """Row shares and trade rows per market in the window, as a subquery."""
-    return (
-        select(
-            market_daily.c.market_id,
-            func.sum(market_daily.c.shares).label("shares"),
-            func.sum(market_daily.c.n_rows).label("n_rows"),
+def _per_market(conn: Connection, days: int, now: datetime):
+    """Row shares and trade rows per market in the window: `market_id`, `shares`, `n_rows`.
+
+    Aggregating the window is the expensive part of these pages (about 0.4 seconds for 90
+    days), and the statistics page needs the result three times. It is therefore built once
+    per transaction as a temporary table, which PostgreSQL drops at commit or rollback.
+    """
+    first, last = first_day(days, now), now.astimezone(UTC).date()
+    name = f"stats_window_{first:%Y%m%d}_{last:%Y%m%d}"  # digits only
+    if conn.execute(select(func.to_regclass(f"pg_temp.{name}"))).scalar_one() is None:
+        conn.execute(
+            text(
+                f"CREATE TEMPORARY TABLE {name} ON COMMIT DROP AS "
+                "SELECT market_id, sum(shares) AS shares, sum(n_rows) AS n_rows "
+                "FROM market_daily WHERE day BETWEEN :first AND :last GROUP BY market_id"
+            ),
+            {"first": first, "last": last},
         )
-        .where(_in_window(days, now))
-        .group_by(market_daily.c.market_id)
-        .subquery()
-    )
+        conn.execute(text(f"ANALYZE {name}"))  # a new temporary table has no statistics
+    return table(name, column("market_id"), column("shares"), column("n_rows"))
 
 
 def totals(conn: Connection, days: int, *, now: datetime) -> Totals:
-    per_market = _per_market(days, now)
+    per_market = _per_market(conn, days, now)
     tagged = exists().where(
         market_tags.c.market_id == per_market.c.market_id,
         tags.c.id == market_tags.c.tag_id,
@@ -146,7 +155,7 @@ def volume_by_tag(
     A market counts for each of its tags, so the rows overlap and do not add up to the total.
     `signals` counts the signals created in the window on markets with the tag.
     """
-    per_market = _per_market(days, now)
+    per_market = _per_market(conn, days, now)
     shares = func.sum(per_market.c.shares)
     stmt = (
         select(
@@ -279,22 +288,16 @@ def top_markets(
 
     `open_signals` counts the signals on the market with status `new` or `watching`.
     """
-    shares = func.sum(market_daily.c.shares)
+    per_market = _per_market(conn, days, now)
     ranked = (
-        select(
-            market_daily.c.market_id,
-            shares.label("shares"),
-            func.sum(market_daily.c.n_rows).label("n_rows"),
-        )
-        .where(_in_window(days, now))
-        .group_by(market_daily.c.market_id)
-        .order_by(shares.desc(), market_daily.c.market_id)
+        select(per_market.c.market_id, per_market.c.shares, per_market.c.n_rows)
+        .order_by(per_market.c.shares.desc(), per_market.c.market_id)
         .limit(limit)
     )
     if tag is not None:
         ranked = ranked.where(
             exists().where(
-                market_tags.c.market_id == market_daily.c.market_id,
+                market_tags.c.market_id == per_market.c.market_id,
                 tags.c.id == market_tags.c.tag_id,
                 tags.c.slug == tag,
             )

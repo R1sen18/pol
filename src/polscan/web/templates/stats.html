@@ -38,9 +38,9 @@
   <h2>Volume by tag</h2>
   {% if by_tag %}
   <p class="note">The {{ chart_tags }} tags with the highest volume. Select a bar to list its markets.</p>
-  <div class="chart chart-tall"><canvas data-chart="volume-by-tag" aria-label="Volume by tag"></canvas></div>
+  <div class="chart chart-tall"><canvas data-chart="volume-by-tag" role="img" aria-label="Volume by tag"></canvas></div>
   <script type="application/json" id="volume-by-tag">{{ by_tag_chart | tojson }}</script>
-  <p class="note">Markets with a tag hold {{ (totals.tagged_volume / totals.volume) | pct }} of the volume;
+  <p class="note">Markets with a tag hold {{ (totals.tagged_volume / totals.volume) | pct if totals.volume else "n/a" }} of the volume;
     the others are not described yet or unknown to the Polymarket market API. A market counts for each of
     its tags, so the rows overlap and do not add up to the total. Tags that record how Polymarket lists or
     rewards a market are left out ({{ hidden_tags }}).</p>
@@ -60,7 +60,7 @@
       <tr>
         <td><a href="{{ markets_url(days, r.slug) }}">{{ r.label }}</a></td>
         <td class="num" data-value="{{ r.volume }}">{{ r.volume | num }}</td>
-        <td class="num" data-value="{{ r.volume }}">{{ (r.volume / totals.volume) | pct }}</td>
+        <td class="num" data-value="{{ r.volume }}">{{ (r.volume / totals.volume) | pct if totals.volume else "n/a" }}</td>
         <td class="num" data-value="{{ r.markets }}">{{ r.markets | num }}</td>
         <td class="num" data-value="{{ r.trade_rows }}">{{ r.trade_rows | num }}</td>
         <td class="num" data-value="{{ r.signals }}">{% if r.signals %}<a href="/signals?tag={{ r.slug | urlencode }}&amp;date_from={{ date_from }}">{{ r.signals | num }}</a>{% else %}0{% endif %}</td>
@@ -76,7 +76,7 @@
 <section class="panel">
   <h2>Volume per day</h2>
   <p class="note">Select a bar to list the trades of that day.</p>
-  <div class="chart"><canvas data-chart="volume-per-day" aria-label="Volume per day"></canvas></div>
+  <div class="chart"><canvas data-chart="volume-per-day" role="img" aria-label="Volume per day"></canvas></div>
   <script type="application/json" id="volume-per-day">{{ per_day_chart | tojson }}</script>
   {{ chart_table(per_day_chart, "Day") }}
 </section>
@@ -85,7 +85,7 @@
 <section class="panel">
   <h2>Volume per day of the largest tags</h2>
   <p class="note">The five tags with the highest volume in this period. Select a point to list the markets of its tag.</p>
-  <div class="chart"><canvas data-chart="tag-volume-per-day" aria-label="Volume per day of the largest tags"></canvas></div>
+  <div class="chart"><canvas data-chart="tag-volume-per-day" role="img" aria-label="Volume per day of the largest tags"></canvas></div>
   <script type="application/json" id="tag-volume-per-day">{{ tag_lines_chart | tojson }}</script>
   {{ chart_table(tag_lines_chart, "Day") }}
 </section>
@@ -96,7 +96,7 @@
   {% if by_signal %}
   <p class="note">Signals created in this period, by tag of their market and by type. Signals without a
     market are not counted. Select a bar to list its signals.</p>
-  <div class="chart"><canvas data-chart="signals-by-tag" aria-label="Signals by tag"></canvas></div>
+  <div class="chart"><canvas data-chart="signals-by-tag" role="img" aria-label="Signals by tag"></canvas></div>
   <script type="application/json" id="signals-by-tag">{{ signals_chart | tojson }}</script>
   {{ chart_table(signals_chart, "Tag") }}
   {% else %}

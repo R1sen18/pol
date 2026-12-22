@@ -373,7 +373,10 @@ lists page by keyset, 50 rows.
   shares matched, which is the figure Polymarket reports as the volume of a
   market. A market counts for each of its tags, so the figures by tag overlap;
   the page says so and states which share of the volume is in markets with a
-  tag. No query of these pages reads `trades`.
+  tag. No query of these pages reads `trades`. The window is aggregated per
+  market once per request (a temporary table dropped at commit); measured on
+  2.3 million `market_daily` rows, the page for 90 days takes about 0.9
+  seconds.
 - Market list `/markets?days=&tag=`: the 100 markets with the highest volume
   in the period, optionally of one tag (slug), with their open signals.
 - Charts: a bar or point that stands for a list links to it (a tag to its

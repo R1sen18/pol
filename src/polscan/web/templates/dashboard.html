@@ -32,8 +32,10 @@
     </tbody>
   </table>
   {% endif %}
-  <p class="note">Trade rows inserted per hour by the live ingest. Select a bar to list the trades of that hour.</p>
-  <div class="chart"><canvas data-chart="ingest-rows-per-hour" aria-label="Trade rows inserted per hour"></canvas></div>
+  <p class="note">Trade rows inserted by the live ingest runs that started in each hour. Select a bar to
+    list the trades made in that hour; after a pause the ingest catches up, and a bar then also holds
+    rows of earlier hours.</p>
+  <div class="chart"><canvas data-chart="ingest-rows-per-hour" role="img" aria-label="Trade rows inserted per hour"></canvas></div>
   <script type="application/json" id="ingest-rows-per-hour">{{ ingest_chart | tojson }}</script>
   {{ chart_table(ingest_chart, "Hour (UTC)") }}
 </section>
@@ -41,7 +43,7 @@
 <section class="panel">
   <h2>Signals created per day ({{ signal_days }} days)</h2>
   <p class="note">Select a bar to list the signals of that type and day.</p>
-  <div class="chart"><canvas data-chart="signals-per-day" aria-label="Signals created per day"></canvas></div>
+  <div class="chart"><canvas data-chart="signals-per-day" role="img" aria-label="Signals created per day"></canvas></div>
   <script type="application/json" id="signals-per-day">{{ signals_chart | tojson }}</script>
   {{ chart_table(signals_chart, "Day (UTC)") }}
 </section>
@@ -50,7 +52,7 @@
   <h2>Open signals by type and severity</h2>
   {% if open_chart.labels %}
   <p class="note">Signals with status new or watching. Select a bar to list its signals.</p>
-  <div class="chart"><canvas data-chart="open-signals-by-type" aria-label="Open signals by type and severity"></canvas></div>
+  <div class="chart"><canvas data-chart="open-signals-by-type" role="img" aria-label="Open signals by type and severity"></canvas></div>
   <script type="application/json" id="open-signals-by-type">{{ open_chart | tojson }}</script>
   {{ chart_table(open_chart, "Type") }}
   {% else %}
@@ -62,7 +64,7 @@
   <h2>Wallets with the highest open scores</h2>
   {% if top %}
   <p class="note">Select a bar to open the wallet.</p>
-  <div class="chart chart-tall"><canvas data-chart="top-wallets" aria-label="Wallets with the highest open scores"></canvas></div>
+  <div class="chart chart-tall"><canvas data-chart="top-wallets" role="img" aria-label="Wallets with the highest open scores"></canvas></div>
   <script type="application/json" id="top-wallets">{{ top_chart | tojson }}</script>
   <table class="sortable">
     <thead>

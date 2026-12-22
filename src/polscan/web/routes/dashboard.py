@@ -40,7 +40,8 @@ FUNNEL_LINKS = {
 def _ingest_chart(rows_per_hour: list[tuple[datetime, int]]) -> dict:
     return {
         "type": "bar",
-        "labels": [h.strftime("%m-%d %H:00") for h, _ in rows_per_hour],
+        # With the year, so that the table next to the chart sorts across a new year.
+        "labels": [h.strftime("%Y-%m-%d %H:00") for h, _ in rows_per_hour],
         "datasets": [{"label": "Rows inserted", "data": [n for _, n in rows_per_hour]}],
         "links": [trades_of_hour_url(h) for h, _ in rows_per_hour],
         "x_title": "Hour (UTC)",

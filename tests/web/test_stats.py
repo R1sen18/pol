@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from factories import add_market, add_market_daily, add_signal, add_tag, add_wallet
-from helpers import C1, C2, C3, DAY, NOW
+from helpers import C1, C2, C3, DAY, NOW, all_rows
 
 from polscan.web.queries.stats import (
     signals_by_tag,
@@ -190,3 +190,29 @@ def test_market_list_page(client, conn):
     assert client.get("/markets?days=5").status_code == 422
     # The page of one market is still served.
     assert client.get("/markets/" + C1).status_code == 200
+
+
+def test_stats_page_with_rows_of_no_volume(client, conn):
+    market = add_market(conn)
+    add_tag(conn, market, label="Sports", slug="sports")
+    add_market_daily(conn, market, day=datetime.now(UTC).date(), n_rows=2, shares=Decimal("0"))
+    r = client.get("/stats")
+    assert r.status_code == 200 and "n/a" in r.text
+
+
+def test_the_window_is_aggregated_once_per_transaction(conn):
+    seed(conn)
+    totals(conn, 7, now=NOW)
+    volume_by_tag(conn, 7, now=NOW)
+    top_markets(conn, 7, now=NOW)
+    totals(conn, 1, now=NOW)
+    names = all_rows(
+        conn, "SELECT relname FROM pg_class WHERE relname ~ '^stats_window_' ORDER BY 1"
+    )
+    assert names == [("stats_window_20261211_20261217",), ("stats_window_20261217_20261217",)]
+
+
+def test_charts_are_named_for_assistive_technology(client, conn):
+    seed(conn, datetime.now(UTC))
+    body = client.get("/stats").text
+    assert body.count("<canvas") == body.count('role="img" aria-label="') == 4

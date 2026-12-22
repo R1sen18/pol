@@ -56,7 +56,7 @@
 <h2>Hourly average trade price</h2>
 {% if chart_rows %}
 <p class="empty">Cash-weighted average per hour, {{ chart_days }} days up to {{ chart_end | ts }}, from at most the newest {{ "{:,}".format(chart_max_trades) }} trades of each outcome. Select a point to list the trades of that hour.</p>
-<div class="chart"><canvas data-chart="market-prices" aria-label="Hourly average trade price"></canvas></div>
+<div class="chart"><canvas data-chart="market-prices" role="img" aria-label="Hourly average trade price"></canvas></div>
 <script type="application/json" id="market-prices">{{ chart | tojson }}</script>
 <details>
   <summary>Table</summary>

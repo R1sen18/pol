@@ -32,9 +32,17 @@
     };
   }
 
-  // Only paths of this site: a link never leaves the origin.
+  // Only paths of this site: a link never leaves the origin. The URL parser decides, because
+  // it also reads "/\\host" and "/<tab>/host" as another site.
   function safeLink(url) {
-    return typeof url === "string" && url.charAt(0) === "/" && url.charAt(1) !== "/" ? url : null;
+    if (typeof url !== "string" || url.charAt(0) !== "/") {
+      return null;
+    }
+    try {
+      return new URL(url, window.location.origin).origin === window.location.origin ? url : null;
+    } catch (err) {
+      return null;
+    }
   }
 
   function linkOf(spec, datasetIndex, index) {
@@ -100,7 +108,9 @@
   function elementAt(chart, event, spec) {
     var found = chart.getElementsAtEventForMode(event, "nearest", { intersect: true }, false);
     if (!found.length && (spec.datasets || []).length === 1) {
-      found = chart.getElementsAtEventForMode(event, "index", { intersect: false }, false);
+      // Along the axis of the labels: the row of a horizontal chart, else the column.
+      var axis = spec.horizontal ? "y" : "x";
+      found = chart.getElementsAtEventForMode(event, "index", { intersect: false, axis: axis }, false);
     }
     return found.length ? found[0] : null;
   }

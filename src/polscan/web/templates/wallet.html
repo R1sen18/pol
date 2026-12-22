@@ -78,7 +78,7 @@
 
 <h2>Daily buy and sell cash</h2>
 <p class="empty">Last {{ daily_cash_days }} days, from at most the newest {{ "{:,}".format(daily_cash_max_trades) }} trades of the wallet. Select a bar to list the trades of that day.</p>
-<div class="chart"><canvas data-chart="wallet-daily-cash" aria-label="Daily buy and sell cash"></canvas></div>
+<div class="chart"><canvas data-chart="wallet-daily-cash" role="img" aria-label="Daily buy and sell cash"></canvas></div>
 <script type="application/json" id="wallet-daily-cash">{{ chart | tojson }}</script>
 {% if daily_cash %}
 <details>
