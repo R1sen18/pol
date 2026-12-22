@@ -34,13 +34,14 @@ class SignalQuery(BaseModel):
 
     detector: Literal["insider", "skill", "wash_self", "wash_pair"] | None = None
     severity: Literal["low", "medium", "high"] | None = None
-    status: Literal["new", "watching", "dismissed", "escalated"] | None = None
+    status: Literal["open", "new", "watching", "dismissed", "escalated"] | None = None
     outcome: Literal["open", "won", "lost", "split"] | None = None
     tag: str | None = Field(default=None, max_length=200, pattern=r"^[^\x00]*$")
     date_from: date | None = None
     date_to: date | None = None
     min_score: int = Field(default=0, ge=0, le=100)
     sort: Literal["score", "time"] = "score"
+    dir: Literal["desc", "asc"] = "desc"
     cursor: str | None = Field(default=None, max_length=1000)
 
     @model_validator(mode="before")
@@ -56,14 +57,24 @@ def signal_list(request: Request, conn: Conn, q: Annotated[SignalQuery, Query()]
     params = q.model_dump(exclude={"cursor"})
     f = SignalFilter(**params)
     page = list_signals(conn, f, decode_cursor(q.cursor))
+    kept = {k: v for k, v in asdict(f).items() if v is not None}
     next_url = None
     if page.next_cursor is not None:
-        kept = {k: v for k, v in asdict(f).items() if v is not None}
         next_url = "/signals?" + urlencode({**kept, "cursor": page.next_cursor})
+
+    def sort_url(column: str) -> str:
+        """The list sorted by `column`: highest or newest first, or reversed when it is so."""
+        reverse = f.sort == column and f.dir == "desc"
+        return "/signals?" + urlencode(
+            {**kept, "sort": column, "dir": "asc" if reverse else "desc"}
+        )
+
     context = {
         "page": page,
         "f": f,
         "next_url": next_url,
+        "sort_urls": {"score": sort_url("score"), "time": sort_url("time")},
+        "aria_sort": "ascending" if f.dir == "asc" else "descending",
         "detector_labels": DETECTOR_LABELS,
         "severities": SEVERITIES,
         "statuses": STATUSES,

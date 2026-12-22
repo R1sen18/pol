@@ -34,9 +34,9 @@
 
 <h2>Outcomes</h2>
 {% if m.tokens %}
-<table>
+<table class="sortable">
   <thead>
-    <tr><th>Outcome</th><th class="num">Final price</th><th>Resolved</th><th>Token id</th></tr>
+    <tr><th data-sort="text">Outcome</th><th class="num" data-sort="num">Final price</th><th data-sort="text">Resolved</th><th>Token id</th></tr>
   </thead>
   <tbody>
     {% for t in m.tokens %}
@@ -55,14 +55,14 @@
 
 <h2>Hourly average trade price</h2>
 {% if chart_rows %}
-<p class="empty">Cash-weighted average per hour, {{ chart_days }} days up to {{ chart_end | ts }}, from at most the newest {{ "{:,}".format(chart_max_trades) }} trades of each outcome.</p>
-<div class="chart"><canvas data-chart="market-prices"></canvas></div>
+<p class="empty">Cash-weighted average per hour, {{ chart_days }} days up to {{ chart_end | ts }}, from at most the newest {{ "{:,}".format(chart_max_trades) }} trades of each outcome. Select a point to list the trades of that hour.</p>
+<div class="chart"><canvas data-chart="market-prices" aria-label="Hourly average trade price"></canvas></div>
 <script type="application/json" id="market-prices">{{ chart | tojson }}</script>
 <details>
   <summary>Table</summary>
-  <table>
+  <table class="sortable">
     <thead>
-      <tr><th>Hour</th>{% for name in chart_outcomes %}<th class="num">{{ name }}</th>{% endfor %}</tr>
+      <tr><th data-sort="text">Hour</th>{% for name in chart_outcomes %}<th class="num" data-sort="num">{{ name }}</th>{% endfor %}</tr>
     </thead>
     <tbody>
       {% for hour, cells in chart_rows %}
@@ -77,20 +77,20 @@
 
 <h2>Largest positions</h2>
 {% if positions %}
-<table>
+<table class="sortable">
   <thead>
     <tr>
-      <th>Wallet</th>
-      <th>Outcome</th>
-      <th class="num">Bought</th>
-      <th class="num">Buy cash</th>
-      <th class="num">Avg buy price</th>
-      <th class="num">Sold</th>
-      <th class="num">Sell cash</th>
-      <th class="num">Net shares</th>
-      <th class="num">Final price</th>
-      <th>First fill</th>
-      <th>Last fill</th>
+      <th data-sort="text">Wallet</th>
+      <th data-sort="text">Outcome</th>
+      <th class="num" data-sort="num">Bought</th>
+      <th class="num" data-sort="num">Buy cash</th>
+      <th class="num" data-sort="num">Avg buy price</th>
+      <th class="num" data-sort="num">Sold</th>
+      <th class="num" data-sort="num">Sell cash</th>
+      <th class="num" data-sort="num">Net shares</th>
+      <th class="num" data-sort="num">Final price</th>
+      <th data-sort="text">First fill</th>
+      <th data-sort="text">Last fill</th>
     </tr>
   </thead>
   <tbody>

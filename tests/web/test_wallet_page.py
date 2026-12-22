@@ -114,6 +114,10 @@ def test_wallet_page_sections(client, conn):
     chart = _chart(body, "wallet-daily-cash")
     assert chart["labels"] == [D1.isoformat(), D2.isoformat()]
     assert [d["data"] for d in chart["datasets"]] == [["30.0", "5.0"], ["0", "12.0"]]
+    assert chart["links"][0] == (
+        f"/trades?wallet={W1}&ts_from={D1.isoformat()}T00%3A00%3A00"
+        f"&ts_to={D1.isoformat()}T23%3A59%3A59"
+    )
 
 
 def test_daily_cash_series(conn):

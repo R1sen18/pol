@@ -22,6 +22,7 @@
   <label>Status
     <select name="status">
       <option value="">Any</option>
+      <option value="open"{% if f.status == "open" %} selected{% endif %}>open (new or watching)</option>
       {% for v in statuses %}<option value="{{ v }}"{% if f.status == v %} selected{% endif %}>{{ v }}</option>{% endfor %}
     </select>
   </label>
@@ -46,7 +47,13 @@
   <label>Sort
     <select name="sort">
       <option value="score"{% if f.sort == "score" %} selected{% endif %}>Score</option>
-      <option value="time"{% if f.sort == "time" %} selected{% endif %}>Newest</option>
+      <option value="time"{% if f.sort == "time" %} selected{% endif %}>Time created</option>
+    </select>
+  </label>
+  <label>Order
+    <select name="dir">
+      <option value="desc"{% if f.dir == "desc" %} selected{% endif %}>Highest or newest first</option>
+      <option value="asc"{% if f.dir == "asc" %} selected{% endif %}>Lowest or oldest first</option>
     </select>
   </label>
   <button type="submit">Apply</button>

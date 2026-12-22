@@ -1,81 +1,115 @@
 {% extends "base.html" %}
 {% block title %}Dashboard{% endblock %}
+{% from "partials/chart_table.html" import chart_table %}
 {% block content %}
 <h1>Dashboard</h1>
 <p class="disclaimer">Signals are statistical indicators for manual review, not evidence of wrongdoing.</p>
 
-<h2>Live ingest</h2>
-{% if health.last_ok_at is none %}
-<p class="empty">No ingest run recorded yet.</p>
-{% else %}
-{% if health.stale %}
-<p class="severity-high">No successful live ingest run in the last 5 minutes.</p>
-{% endif %}
-<table class="facts">
-  <tbody>
-    <tr><th>Last successful run</th><td>{{ health.last_ok_at | ts }} ({{ health.last_ok_at | ago(now) }})</td></tr>
-    <tr><th>Lag behind the feed</th><td>{% if health.lag_seconds is not none %}{{ health.lag_seconds }} s (the API caches the feed for up to 300 s, so values up to about that are normal){% else %}n/a{% endif %}</td></tr>
-    <tr><th>Mixed transactions (24 h)</th><td class="num">{{ health.mixed_tx_24h }}</td></tr>
-    <tr><th>Unpaired transactions (24 h)</th><td class="num">{{ health.unpaired_tx_24h }}</td></tr>
-  </tbody>
-</table>
-{% endif %}
-<div class="chart"><canvas data-chart="ingest-rows-per-hour"></canvas></div>
-<script type="application/json" id="ingest-rows-per-hour">{{ ingest_chart | tojson }}</script>
+<div class="tiles">
+  {% for name, n, link, tone in funnel %}
+  {% if link %}<a class="tile" href="{{ link }}">{% else %}<div class="tile">{% endif %}
+    <span class="tile-label">{{ name }}</span>
+    <span class="tile-value{% if tone %} severity-{{ tone }}{% endif %}">{{ n | compact }}</span>
+    {% if n >= 1000 %}<span class="tile-note">{{ "{:,}".format(n) }}</span>{% endif %}
+  {% if link %}</a>{% else %}</div>{% endif %}
+  {% endfor %}
+</div>
 
-<h2>Jobs</h2>
-<table>
-  <thead>
-    <tr><th>Job</th><th>Last start</th><th>Finished</th><th>Result</th><th>Error</th></tr>
-  </thead>
-  <tbody>
-    {% for j in jobs %}
-    <tr>
-      <td class="mono">{{ j.job }}</td>
-      {% if j.last_started_at is none %}
-      <td>never</td><td></td><td></td><td></td>
-      {% else %}
-      <td>{{ j.last_started_at | ts }} ({{ j.last_started_at | ago(now) }})</td>
-      <td>{{ j.last_finished_at | ts }}</td>
-      <td{% if not j.ok %} class="severity-high"{% endif %}>{{ "ok" if j.ok else "failed" }}</td>
-      <td class="mono">{{ j.error or "" }}</td>
-      {% endif %}
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
+<section class="panel">
+  <h2>Live ingest</h2>
+  {% if health.last_ok_at is none %}
+  <p class="empty">No ingest run recorded yet.</p>
+  {% else %}
+  {% if health.stale %}
+  <p class="severity-high">No successful live ingest run in the last 5 minutes.</p>
+  {% endif %}
+  <table class="facts">
+    <tbody>
+      <tr><th>Last successful run</th><td>{{ health.last_ok_at | ts }} ({{ health.last_ok_at | ago(now) }})</td></tr>
+      <tr><th>Lag behind the feed</th><td>{% if health.lag_seconds is not none %}{{ health.lag_seconds }} s (the API caches the feed for up to 300 s, so values up to about that are normal){% else %}n/a{% endif %}</td></tr>
+      <tr><th>Mixed transactions (24 h)</th><td class="num">{{ health.mixed_tx_24h }}</td></tr>
+      <tr><th>Unpaired transactions (24 h)</th><td class="num">{{ health.unpaired_tx_24h }}</td></tr>
+    </tbody>
+  </table>
+  {% endif %}
+  <p class="note">Trade rows inserted per hour by the live ingest. Select a bar to list the trades of that hour.</p>
+  <div class="chart"><canvas data-chart="ingest-rows-per-hour" aria-label="Trade rows inserted per hour"></canvas></div>
+  <script type="application/json" id="ingest-rows-per-hour">{{ ingest_chart | tojson }}</script>
+  {{ chart_table(ingest_chart, "Hour (UTC)") }}
+</section>
 
-<h2>Detection funnel</h2>
-<table>
-  <tbody>
-    {% for name, n in funnel %}
-    <tr><th>{{ name }}</th><td class="num">{{ "{:,}".format(n) }}</td></tr>
-    {% endfor %}
-  </tbody>
-</table>
+<section class="panel">
+  <h2>Signals created per day ({{ signal_days }} days)</h2>
+  <p class="note">Select a bar to list the signals of that type and day.</p>
+  <div class="chart"><canvas data-chart="signals-per-day" aria-label="Signals created per day"></canvas></div>
+  <script type="application/json" id="signals-per-day">{{ signals_chart | tojson }}</script>
+  {{ chart_table(signals_chart, "Day (UTC)") }}
+</section>
 
-<h2>Signals created per day ({{ signal_days }} days)</h2>
-<div class="chart"><canvas data-chart="signals-per-day"></canvas></div>
-<script type="application/json" id="signals-per-day">{{ signals_chart | tojson }}</script>
+<section class="panel">
+  <h2>Open signals by type and severity</h2>
+  {% if open_chart.labels %}
+  <p class="note">Signals with status new or watching. Select a bar to list its signals.</p>
+  <div class="chart"><canvas data-chart="open-signals-by-type" aria-label="Open signals by type and severity"></canvas></div>
+  <script type="application/json" id="open-signals-by-type">{{ open_chart | tojson }}</script>
+  {{ chart_table(open_chart, "Type") }}
+  {% else %}
+  <p class="empty">No open signals.</p>
+  {% endif %}
+</section>
 
-<h2>Wallets with the highest open scores</h2>
-{% if top %}
-<table>
-  <thead>
-    <tr><th>Wallet</th><th>Name</th><th class="num">Highest open score</th><th class="num">Open signals</th></tr>
-  </thead>
-  <tbody>
-    {% for t in top %}
-    <tr>
-      <td><a class="mono" href="/wallets/{{ t.address }}">{{ t.address | short_addr }}</a></td>
-      <td>{{ t.name or "" }}</td>
-      <td class="num">{{ t.max_score }}</td>
-      <td class="num">{{ t.open_signals }}</td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
-{% else %}
-<p class="empty">No open signals.</p>
-{% endif %}
+<section class="panel">
+  <h2>Wallets with the highest open scores</h2>
+  {% if top %}
+  <p class="note">Select a bar to open the wallet.</p>
+  <div class="chart chart-tall"><canvas data-chart="top-wallets" aria-label="Wallets with the highest open scores"></canvas></div>
+  <script type="application/json" id="top-wallets">{{ top_chart | tojson }}</script>
+  <table class="sortable">
+    <thead>
+      <tr>
+        <th data-sort="text">Wallet</th>
+        <th data-sort="text">Name</th>
+        <th class="num" data-sort="num">Highest open score</th>
+        <th class="num" data-sort="num">Open signals</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for t in top %}
+      <tr>
+        <td data-value="{{ t.address }}"><a class="mono" href="/wallets/{{ t.address }}">{{ t.address | short_addr }}</a></td>
+        <td>{{ t.name or "" }}</td>
+        <td class="num">{{ t.max_score }}</td>
+        <td class="num">{{ t.open_signals }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No open signals.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Jobs</h2>
+  <table class="sortable">
+    <thead>
+      <tr><th data-sort="text">Job</th><th data-sort="text">Last start</th><th data-sort="text">Finished</th><th data-sort="text">Result</th><th>Error</th></tr>
+    </thead>
+    <tbody>
+      {% for j in jobs %}
+      <tr>
+        <td class="mono">{{ j.job }}</td>
+        {% if j.last_started_at is none %}
+        <td>never</td><td></td><td></td><td></td>
+        {% else %}
+        <td>{{ j.last_started_at | ts }} ({{ j.last_started_at | ago(now) }})</td>
+        <td>{{ j.last_finished_at | ts }}</td>
+        <td{% if not j.ok %} class="severity-high"{% endif %}>{{ "ok" if j.ok else "failed" }}</td>
+        <td class="mono">{{ j.error or "" }}</td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
 {% endblock %}

@@ -37,20 +37,20 @@
 
 <h2>Positions</h2>
 {% if positions %}
-<table>
+<table class="sortable">
   <thead>
     <tr>
-      <th>Market</th>
-      <th>Outcome</th>
-      <th class="num">Bought shares</th>
-      <th class="num">Buy cash</th>
-      <th class="num">Sold shares</th>
-      <th class="num">Sell cash</th>
-      <th class="num">Net shares</th>
-      <th class="num">Avg buy price</th>
-      <th class="num">Final price</th>
-      <th>First fill</th>
-      <th>Last fill</th>
+      <th data-sort="text">Market</th>
+      <th data-sort="text">Outcome</th>
+      <th class="num" data-sort="num">Bought shares</th>
+      <th class="num" data-sort="num">Buy cash</th>
+      <th class="num" data-sort="num">Sold shares</th>
+      <th class="num" data-sort="num">Sell cash</th>
+      <th class="num" data-sort="num">Net shares</th>
+      <th class="num" data-sort="num">Avg buy price</th>
+      <th class="num" data-sort="num">Final price</th>
+      <th data-sort="text">First fill</th>
+      <th data-sort="text">Last fill</th>
     </tr>
   </thead>
   <tbody>
@@ -77,14 +77,14 @@
 {% endif %}
 
 <h2>Daily buy and sell cash</h2>
-<p class="empty">Last {{ daily_cash_days }} days, from at most the newest {{ "{:,}".format(daily_cash_max_trades) }} trades of the wallet.</p>
-<div class="chart"><canvas data-chart="wallet-daily-cash"></canvas></div>
+<p class="empty">Last {{ daily_cash_days }} days, from at most the newest {{ "{:,}".format(daily_cash_max_trades) }} trades of the wallet. Select a bar to list the trades of that day.</p>
+<div class="chart"><canvas data-chart="wallet-daily-cash" aria-label="Daily buy and sell cash"></canvas></div>
 <script type="application/json" id="wallet-daily-cash">{{ chart | tojson }}</script>
 {% if daily_cash %}
 <details>
   <summary>Table</summary>
-  <table>
-    <thead><tr><th>Day</th><th class="num">Buy cash</th><th class="num">Sell cash</th></tr></thead>
+  <table class="sortable">
+    <thead><tr><th data-sort="text">Day</th><th class="num" data-sort="num">Buy cash</th><th class="num" data-sort="num">Sell cash</th></tr></thead>
     <tbody>
       {% for day, buy, sell in daily_cash %}
       <tr><td>{{ day }}</td><td class="num">{{ buy | usd }}</td><td class="num">{{ sell | usd }}</td></tr>
@@ -98,8 +98,8 @@
 
 <h2>Deposits</h2>
 {% if deposits %}
-<table>
-  <thead><tr><th>Time</th><th class="num">USDC</th><th>Transaction</th></tr></thead>
+<table class="sortable">
+  <thead><tr><th data-sort="text">Time</th><th class="num" data-sort="num">USDC</th><th>Transaction</th></tr></thead>
   <tbody>
     {% for d in deposits %}
     <tr>
@@ -117,8 +117,8 @@
 <h2>Counterparties</h2>
 {% if counterparties %}
 <p class="empty">Wallets on the other side of this wallet's fills in the last {{ counterparty_days }} days, by cash.</p>
-<table>
-  <thead><tr><th>Wallet</th><th class="num">Fills</th><th class="num">Cash</th></tr></thead>
+<table class="sortable">
+  <thead><tr><th data-sort="text">Wallet</th><th class="num" data-sort="num">Fills</th><th class="num" data-sort="num">Cash</th></tr></thead>
   <tbody>
     {% for c in counterparties %}
     <tr>

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Statistics{% endblock %}
+{% from "partials/chart_table.html" import chart_table %}
 {% block content %}
 <h1>Statistics</h1>
 <p class="disclaimer">Signals are statistical indicators for manual review, not evidence of wrongdoing.</p>
@@ -77,6 +78,7 @@
   <p class="note">Select a bar to list the trades of that day.</p>
   <div class="chart"><canvas data-chart="volume-per-day" aria-label="Volume per day"></canvas></div>
   <script type="application/json" id="volume-per-day">{{ per_day_chart | tojson }}</script>
+  {{ chart_table(per_day_chart, "Day") }}
 </section>
 
 {% if by_tag and days > 1 %}
@@ -85,6 +87,7 @@
   <p class="note">The five tags with the highest volume in this period. Select a point to list the markets of its tag.</p>
   <div class="chart"><canvas data-chart="tag-volume-per-day" aria-label="Volume per day of the largest tags"></canvas></div>
   <script type="application/json" id="tag-volume-per-day">{{ tag_lines_chart | tojson }}</script>
+  {{ chart_table(tag_lines_chart, "Day") }}
 </section>
 {% endif %}
 
@@ -95,6 +98,7 @@
     market are not counted. Select a bar to list its signals.</p>
   <div class="chart"><canvas data-chart="signals-by-tag" aria-label="Signals by tag"></canvas></div>
   <script type="application/json" id="signals-by-tag">{{ signals_chart | tojson }}</script>
+  {{ chart_table(signals_chart, "Tag") }}
   {% else %}
   <p class="empty">No signal on a market with a tag was created in this period.</p>
   {% endif %}

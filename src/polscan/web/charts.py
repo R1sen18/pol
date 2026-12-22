@@ -20,10 +20,11 @@ def number_text(value: Decimal) -> str:
     return format(value, "f")
 
 
-def trades_of_day_url(day: date) -> str:
-    """The trade explorer for one UTC day."""
+def trades_of_day_url(day: date, **filters: str) -> str:
+    """The trade explorer for one UTC day, with further filters."""
     return "/trades?" + urlencode(
         {
+            **filters,
             "ts_from": datetime.combine(day, time(0)).isoformat(),
             "ts_to": datetime.combine(day, time(23, 59, 59)).isoformat(),
         }

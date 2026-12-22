@@ -1,14 +1,29 @@
-<table>
+{#- Signal rows. The signal list passes `sort_urls`: its headers sort on the server, over all
+    pages. Elsewhere the table holds every row it shows and sorts in the browser. -#}
+{% set server_sort = sort_urls is defined %}
+{% set severity_rank = {"low": 1, "medium": 2, "high": 3} %}
+<table{% if not server_sort %} class="sortable"{% endif %}>
   <thead>
     <tr>
-      <th class="num">Score</th>
+      {% if server_sort %}
+      <th class="num"{% if f.sort == "score" %} aria-sort="{{ aria_sort }}"{% endif %}><a class="sort" href="{{ sort_urls.score }}" hx-get="{{ sort_urls.score }}" hx-target="#signal-table" hx-push-url="true">Score</a></th>
       <th>Severity</th>
       <th>Type</th>
       <th>Wallet</th>
       <th>Market</th>
       <th>Outcome</th>
       <th>Status</th>
-      <th>Created</th>
+      <th{% if f.sort == "time" %} aria-sort="{{ aria_sort }}"{% endif %}><a class="sort" href="{{ sort_urls.time }}" hx-get="{{ sort_urls.time }}" hx-target="#signal-table" hx-push-url="true">Created</a></th>
+      {% else %}
+      <th class="num" data-sort="num">Score</th>
+      <th data-sort="num">Severity</th>
+      <th data-sort="text">Type</th>
+      <th data-sort="text">Wallet</th>
+      <th data-sort="text">Market</th>
+      <th data-sort="text">Outcome</th>
+      <th data-sort="text">Status</th>
+      <th data-sort="text">Created</th>
+      {% endif %}
       <th>Reasons</th>
     </tr>
   </thead>
@@ -16,7 +31,7 @@
     {% for s in page.rows %}
     <tr data-signal-id="{{ s.id }}">
       <td class="num"><a href="/signals/{{ s.id }}">{{ s.score }}</a></td>
-      <td class="severity-{{ s.severity }}">{{ s.severity }}</td>
+      <td class="severity-{{ s.severity }}" data-value="{{ severity_rank.get(s.severity, 0) }}">{{ s.severity }}</td>
       <td><a href="/signals/{{ s.id }}">{{ s.detector_label }}</a></td>
       <td>
         <a class="mono" href="/wallets/{{ s.wallet_address }}">{{ s.wallet_name or (s.wallet_address | short_addr) }}</a>

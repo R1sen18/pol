@@ -1,0 +1,27 @@
+{#- The numbers of a chart specification as a table, with the links of the chart.
+    Import the macro: {% from "partials/chart_table.html" import chart_table %}. -#}
+{% macro chart_table(spec, first_column) %}
+<details>
+  <summary>Table</summary>
+  <table class="sortable">
+    <thead>
+      <tr>
+        <th data-sort="text">{{ first_column }}</th>
+        {% for d in spec.datasets %}<th class="num" data-sort="num">{{ d.label }}</th>{% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for label in spec.labels %}
+      {% set i = loop.index0 %}
+      <tr>
+        <td>{{ label }}</td>
+        {% for d in spec.datasets %}
+        {% set link = d.links[i] if d.links else (spec.links[i] if spec.links else none) %}
+        <td class="num" data-value="{{ d.data[i] }}">{% if link %}<a href="{{ link }}">{{ d.data[i] | num }}</a>{% else %}{{ d.data[i] | num }}{% endif %}</td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</details>
+{% endmacro %}

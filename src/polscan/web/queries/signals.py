@@ -21,6 +21,8 @@ DETECTOR_LABELS = {
 }
 SEVERITIES = ("low", "medium", "high")
 STATUSES = ("new", "watching", "dismissed", "escalated")
+# Not yet reviewed. `open` is also a value of the status filter of the signal list.
+OPEN_STATUSES = ("new", "watching")
 OUTCOMES = ("open", "won", "lost", "split")
 
 
@@ -35,6 +37,7 @@ class SignalFilter:
     date_to: date | None = None
     min_score: int = 0
     sort: Literal["score", "time"] = "score"
+    dir: Literal["desc", "asc"] = "desc"
 
 
 @dataclass
@@ -101,15 +104,19 @@ def _bad_cursor() -> HTTPException:
     return HTTPException(status_code=400, detail="invalid cursor")
 
 
-def _keyset(sort: str, cursor: list):
-    """The condition `(sort key, id) < cursor`; 400 when the cursor does not fit `sort`."""
+def _keyset(sort: str, cursor: list, ascending: bool = False):
+    """The rows after `cursor`: `(sort key, id) < cursor`, or `>` when ascending.
+
+    400 when the cursor does not fit `sort`.
+    """
     if len(cursor) != 2 or not isinstance(cursor[1], int) or isinstance(cursor[1], bool):
         raise _bad_cursor()
     first, last_id = cursor
     if sort == "score":
         if not isinstance(first, int) or isinstance(first, bool):
             raise _bad_cursor()
-        return tuple_(signals.c.score, signals.c.id) < tuple_(first, last_id)
+        key, value = tuple_(signals.c.score, signals.c.id), tuple_(first, last_id)
+        return key > value if ascending else key < value
     if not isinstance(first, str):
         raise _bad_cursor()
     try:
@@ -118,7 +125,8 @@ def _keyset(sort: str, cursor: list):
         raise _bad_cursor() from exc
     if created.tzinfo is None:
         raise _bad_cursor()
-    return tuple_(signals.c.created_at, signals.c.id) < tuple_(created, last_id)
+    key, value = tuple_(signals.c.created_at, signals.c.id), tuple_(created, last_id)
+    return key > value if ascending else key < value
 
 
 def _day_start(d: date) -> datetime:
@@ -128,16 +136,23 @@ def _day_start(d: date) -> datetime:
 def list_signals(
     conn: Connection, f: SignalFilter, cursor: list | None, limit: int = PAGE_SIZE
 ) -> Page[SignalRow]:
-    """One page of signals matching `f`, by score or by time (newest first), keyset paged."""
+    """One page of signals matching `f`, keyset paged.
+
+    Ordered by score or by time of creation; `f.dir` "desc" puts the highest score or the
+    newest signal first, "asc" the lowest or oldest. Status `open` means `new` or `watching`.
+    """
     conditions = [signals.c.score >= f.min_score]
     for column, value in (
         (signals.c.detector, f.detector),
         (signals.c.severity, f.severity),
-        (signals.c.status, f.status),
         (signals.c.outcome, f.outcome),
     ):
         if value is not None:
             conditions.append(column == value)
+    if f.status == "open":
+        conditions.append(signals.c.status.in_(OPEN_STATUSES))
+    elif f.status is not None:
+        conditions.append(signals.c.status == f.status)
     if f.tag is not None:
         conditions.append(
             exists().where(
@@ -150,12 +165,12 @@ def list_signals(
         conditions.append(signals.c.created_at >= _day_start(f.date_from))
     if f.date_to is not None and f.date_to < date.max:  # no day follows the last one
         conditions.append(signals.c.created_at < _day_start(f.date_to + timedelta(days=1)))
+    ascending = f.dir == "asc"
     if cursor is not None:
-        conditions.append(_keyset(f.sort, cursor))
-    if f.sort == "score":
-        order = (signals.c.score.desc(), signals.c.id.desc())
-    else:
-        order = (signals.c.created_at.desc(), signals.c.id.desc())
+        conditions.append(_keyset(f.sort, cursor, ascending))
+    # Both directions read the matching `(key DESC, id DESC)` index, forwards or backwards.
+    key = signals.c.score if f.sort == "score" else signals.c.created_at
+    order = (key.asc(), signals.c.id.asc()) if ascending else (key.desc(), signals.c.id.desc())
     stmt = (
         select(*SIGNAL_COLUMNS)
         .select_from(SIGNAL_FROM)

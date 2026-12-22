@@ -153,6 +153,15 @@ Observed on the live feed:
   the full UTC day 2026-12-16 (about 38 rows per second). The single sample
   above underestimates a full day; size disk and backfill time with about
   3.3 million rows per day.
+- 2026-12-22 (what Gamma `volumeNum` counts): for 715 markets that started
+  and closed inside the collected window (2026-12-15 18:00 UTC onward, volume
+  above 1000), the sum of `size` over all rows with `taker_only=false`,
+  divided by two, equals `volumeNum`: the ratio is 1.000 at the 10th, 50th
+  and 90th percentile. Half of the summed `size * price` is only 0.51 of it at
+  the median. So the reported volume is the number of shares matched (each
+  share pays at most 1 USD), not the cash paid, and every fill appears in the
+  both-sides feed with its size once on the taker row and once in total on
+  the maker rows. The statistics pages use this definition.
 
 ## Other Data API v2 routes used
 

@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from factories import add_job_run, add_signal, add_wallet
 from helpers import DAY, HOUR, MIN, NOW, W1, W2, W3
@@ -10,6 +10,7 @@ from polscan.web.queries.dashboard import (
     funnel,
     ingest_health,
     job_status,
+    open_signals_by_detector,
     signals_per_day,
     top_wallets,
 )
@@ -222,3 +223,65 @@ def test_dashboard_sections_with_data(client, conn):
     assert len(spec["labels"]) == 30
     ingest = chart_spec(body, "ingest-rows-per-hour")
     assert len(ingest["labels"]) == 25
+
+
+def test_open_signals_by_detector_and_severity(conn):
+    w = add_wallet(conn)
+    add_signal(conn, w, detector="insider", severity="high")
+    add_signal(conn, w, detector="insider", severity="high", status="watching")
+    add_signal(conn, w, detector="insider", severity="low")
+    add_signal(conn, w, detector="wash_pair", severity="medium")
+    add_signal(conn, w, detector="skill", severity="high", status="dismissed")
+    assert open_signals_by_detector(conn) == {
+        "insider": {"high": 2, "low": 1},
+        "wash_pair": {"medium": 1},
+    }
+
+
+def test_dashboard_charts_link_to_filtered_pages(client, conn):
+    now = datetime.now(UTC)
+    today = now.date().isoformat()
+    w = add_wallet(conn, address=W1, name="bob")
+    add_signal(conn, w, detector="insider", score=88, severity="high", created_at=now)
+    add_signal(conn, w, detector="wash_self", score=40, severity="low", created_at=now)
+    add_job_run(conn, "ingest_live", started_at=now, stats={"inserted": 7})
+    body = client.get("/").text
+
+    per_day = chart_spec(body, "signals-per-day")
+    assert per_day["stacked"] is True
+    insider, wash = per_day["datasets"]
+    assert (insider["label"], insider["slot"]) == ("Early large position", 1)
+    assert (wash["label"], wash["slot"]) == ("Self trade", 3)
+    assert insider["links"][-1] == (
+        f"/signals?detector=insider&date_from={today}&date_to={today}&sort=time"
+    )
+
+    ingest = chart_spec(body, "ingest-rows-per-hour")
+    hour = now.strftime("%Y-%m-%dT%H")
+    assert ingest["links"][-1] == f"/trades?ts_from={hour}%3A00%3A00&ts_to={hour}%3A59%3A59"
+
+    top = chart_spec(body, "top-wallets")
+    assert top["horizontal"] is True and top["value_max"] == 100
+    assert top["labels"] == ["bob"] and top["datasets"][0]["data"] == [88]
+    assert top["links"] == [f"/wallets/{W1}"]
+
+    by_type = chart_spec(body, "open-signals-by-type")
+    assert by_type["labels"] == ["Early large position", "Self trade"]
+    assert [(d["label"], d["color_var"], d["data"]) for d in by_type["datasets"]] == [
+        ("low", "--low", [0, 1]),
+        ("medium", "--medium", [0, 0]),
+        ("high", "--high", [1, 0]),
+    ]
+    assert by_type["datasets"][2]["links"][0] == (
+        "/signals?detector=insider&severity=high&status=open"
+    )
+
+    # The funnel numbers that have a filtered page link to it.
+    assert 'href="/signals?status=open&amp;severity=high"' in body
+    assert 'href="/trades"' in body
+
+
+def test_dashboard_without_open_signals_has_no_wallet_chart(client):
+    body = client.get("/").text
+    assert 'data-chart="top-wallets"' not in body
+    assert 'data-chart="open-signals-by-type"' not in body

@@ -15,7 +15,7 @@ from decimal import Decimal
 from sqlalchemy import Connection, and_, exists, func, not_, or_, select
 
 from polscan.schema import market_daily, market_tags, markets, signals, tags
-from polscan.web.queries.dashboard import OPEN_STATUSES
+from polscan.web.queries.signals import OPEN_STATUSES
 
 # The periods the statistics pages offer, in days.
 WINDOWS = (1, 7, 30, 90)

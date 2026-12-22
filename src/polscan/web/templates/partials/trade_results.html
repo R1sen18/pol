@@ -4,6 +4,8 @@
   {{ window[0] | ts }} to {{ window[1] | ts }}.</p>
 {% endif %}
 {% if page.rows %}
+<p class="note">Newest first. Selecting a column header sorts the rows of this page, not the whole list;
+  use the filters to find the largest trades.</p>
 {% include "partials/trade_table.html" %}
 {% else %}
 <p class="empty">No trades match these filters.

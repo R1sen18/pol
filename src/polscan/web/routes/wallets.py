@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from polscan.web.app import templates
+from polscan.web.charts import trades_of_day_url
 from polscan.web.deps import Conn
 from polscan.web.paging import Page
 from polscan.web.queries.wallets import (
@@ -37,8 +38,11 @@ def _found(conn, address: str):
     return wallet
 
 
-def _daily_cash_chart(series) -> dict:
-    """Chart spec for `charts.js`; amounts as strings so that no `Decimal` becomes a float."""
+def _daily_cash_chart(series, address: str) -> dict:
+    """Chart spec for `charts.js`; amounts as strings so that no `Decimal` becomes a float.
+
+    A bar links to the wallet's trades of its day.
+    """
     return {
         "type": "bar",
         "labels": [day.isoformat() for day, _, _ in series],
@@ -46,6 +50,7 @@ def _daily_cash_chart(series) -> dict:
             {"label": "Buy cash", "data": [str(buy) for _, buy, _ in series]},
             {"label": "Sell cash", "data": [str(sell) for _, _, sell in series]},
         ],
+        "links": [trades_of_day_url(day, wallet=address) for day, _, _ in series],
         "x_title": "Day (UTC)",
         "y_title": "USD",
     }
@@ -62,7 +67,7 @@ def wallet_page(request: Request, conn: Conn, address: str):
         "next_url": None,
         "positions": wallet_positions(conn, wallet.id),
         "daily_cash": series,
-        "chart": _daily_cash_chart(series),
+        "chart": _daily_cash_chart(series, wallet.address),
         "daily_cash_days": DAILY_CASH_DAYS,
         "daily_cash_max_trades": DAILY_CASH_MAX_TRADES,
         "deposits": wallet_deposits(conn, wallet.id),

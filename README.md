@@ -374,10 +374,36 @@ web page in the same browser, not against other people: everyone who can
 reach the port can read everything and change review states, so do not
 publish it on a network you do not trust.
 
-Pages: the dashboard (`/`: live ingest health, job status, detection
-funnel, signals per day, wallets with the highest open scores), signals with
-filters and review, wallets, markets, trades and search. Signals are
-statistical indicators for manual review, not evidence of wrongdoing.
+Pages: the dashboard (`/`: detection funnel, live ingest health, signals per
+day, open signals by type and severity, wallets with the highest open
+scores, job status), signals with filters and review, wallets, markets,
+trades, search, and:
+
+- `/stats`: statistics for the last 1, 7, 30 or 90 days: volume by tag
+  ("which categories are traded the most"), volume per day, signals by tag,
+  the markets with the highest volume.
+- `/markets`: the 100 markets with the highest volume in a period, optionally
+  of one tag.
+
+Volume on these pages counts the shares matched, which is the figure
+Polymarket reports as the volume of a market. It is read from the table
+`market_daily`, which the ingest keeps up to date. A market has several
+tags, so the figures by tag overlap. Tags appear once the enrich loop has
+described a market; until then its volume counts as untagged.
+
+A bar or point of a chart opens the list it stands for (the markets of a
+tag, the trades of a day or hour, the signals of a type, a wallet). A column
+header sorts its table; the signal list sorts on the server over all pages,
+the trade list only orders the rows of the page shown.
+
+Signals are statistical indicators for manual review, not evidence of
+wrongdoing.
+
+Upgrading a database from before 2026-12-22: `polscan db upgrade` applies
+migration 0004, which builds `market_daily` from the stored trades (measured:
+4 seconds for 6.7 million rows) and blocks writes to `trades` meanwhile. Stop
+the ingest first; with Docker Compose, `docker compose up -d --build` does
+this in the right order.
 
 Smoke check of a running interface (every page must answer below `500`; it
 also follows the first signal, wallet and market linked from `/signals`):

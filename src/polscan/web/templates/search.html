@@ -9,8 +9,8 @@
 {% else %}
 {% if results.wallets %}
 <h2>Wallets</h2>
-<table>
-  <thead><tr><th>Address</th><th>Name</th><th>Pseudonym</th></tr></thead>
+<table class="sortable">
+  <thead><tr><th data-sort="text">Address</th><th data-sort="text">Name</th><th data-sort="text">Pseudonym</th></tr></thead>
   <tbody>
   {% for w in results.wallets %}
     <tr>
@@ -24,8 +24,8 @@
 {% endif %}
 {% if results.markets %}
 <h2>Markets</h2>
-<table>
-  <thead><tr><th>Title</th><th>Slug</th><th>Condition id</th></tr></thead>
+<table class="sortable">
+  <thead><tr><th data-sort="text">Title</th><th data-sort="text">Slug</th><th data-sort="text">Condition id</th></tr></thead>
   <tbody>
   {% for m in results.markets %}
     <tr>

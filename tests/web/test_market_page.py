@@ -61,6 +61,8 @@ def test_market_page_sections(client, conn):
     assert [d["label"] for d in spec["datasets"]] == ["Yes"]
     assert "from at most the newest 100,000 trades of each outcome" in body
     assert spec["datasets"][0]["data"] == ["0.3000"]
+    hour = (NOW - HOUR).strftime("%Y-%m-%dT%H")
+    assert spec["links"] == [f"/trades?market={C1}&ts_from={hour}%3A00%3A00&ts_to={hour}%3A59%3A59"]
 
 
 def test_hourly_price_is_cash_weighted(conn):

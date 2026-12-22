@@ -20,6 +20,7 @@ from sqlalchemy import (
 )
 
 from polscan.schema import job_runs, signals, wallets
+from polscan.web.queries.signals import OPEN_STATUSES
 
 JOBS = (
     "ingest_live",
@@ -32,7 +33,6 @@ JOBS = (
     "detect_wash",
 )
 INGEST_JOBS = ("ingest_live", "ingest_backfill")
-OPEN_STATUSES = ("new", "watching")
 REVIEWED_STATUSES = ("dismissed", "escalated")
 SEVERITIES = ("low", "medium", "high")
 STALE_AFTER = timedelta(minutes=5)
@@ -238,3 +238,16 @@ def top_wallets(conn: Connection, limit: int = 20) -> list[TopWallet]:
         TopWallet(r.address, r.name, int(r.max_score), int(r.open_signals))
         for r in conn.execute(stmt)
     ]
+
+
+def open_signals_by_detector(conn: Connection) -> dict[str, dict[str, int]]:
+    """Open signals (status `new` or `watching`) per detector and severity; zeros left out."""
+    out: dict[str, dict[str, int]] = {}
+    for detector, severity, n in conn.execute(
+        select(signals.c.detector, signals.c.severity, func.count())
+        .where(signals.c.status.in_(OPEN_STATUSES))
+        .group_by(signals.c.detector, signals.c.severity)
+        .order_by(signals.c.detector, signals.c.severity)
+    ):
+        out.setdefault(detector, {})[severity] = n
+    return out

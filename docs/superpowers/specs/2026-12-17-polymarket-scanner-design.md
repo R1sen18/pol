@@ -28,6 +28,21 @@ observation, never proof of wrongdoing, and the interface must say so.
 | Deployment | Local Docker Compose, single user, bound to localhost, no login |
 | Workflow | All implementation is done by Claude Code agents |
 
+### Made by the owner (2026-12-22)
+
+| Topic | Decision |
+| - | - |
+| Statistics | More dashboards and statistics, for example which categories are bet on the most |
+| Charts | A chart element opens the page filtered to what it stands for |
+| Tables | A column header sorts its table, highest first or lowest first |
+| Appearance | A dark colour scheme in a "dark tech", slightly cyberpunk style |
+
+How these were carried out was decided by the planner: "category" means a
+Polymarket tag; volume counts the shares matched (section 7.4); the periods
+are 1, 7, 30 and 90 days; tags that record how Polymarket lists or rewards a
+market (`hide-from-new`, `earn-*`, `rewards-*`) are left out of the
+statistics by tag.
+
 ### Made by the planner, not confirmed by the owner
 
 Each of these can be changed before or during implementation. Changing one
@@ -137,6 +152,7 @@ Types: `ts` columns are `TIMESTAMPTZ`; money and share amounts are `NUMERIC`.
 | `trades` (partitioned by month on `ts`) | `(ts, trade_key BYTEA)` | `tx_hash BYTEA`, `wallet_id`, `token_id` (FK `tokens.id`), `side SMALLINT` (1 buy, -1 sell), `price`, `size`, `cash_usd`; indexes `(wallet_id, ts)`, `(token_id, ts)` |
 | `wallet_token_stats` | `(wallet_id, token_id)` | `buy_shares`, `buy_cash`, `sell_shares`, `sell_cash`, `n_fills`, `first_ts`, `last_ts`, `updated_at` (time of the last change to the row) |
 | `pair_daily` (partitioned by month on `day`) | `(day, wallet_lo, wallet_hi, market_id)` | `n_fills`, `shares`, `cash_usd`; wallet ids with `wallet_lo <= wallet_hi`, equal means self trade |
+| `market_daily` | `(day, market_id)` | `n_rows` (trade rows of the UTC day), `shares` (sum of their sizes; the shares matched are half of it, because a fill is stored once for the taker and once for each maker) |
 | `wallet_deposits` | `(wallet_id, tx_hash)` | `ts`, `usdc` (sum of the transaction's deposit rows) |
 | `signals` | `id BIGSERIAL`, `UNIQUE (detector, dedup_key)` | `wallet_id`, `related_wallet_id`, `market_id`, `token_id`, `window_day`, `score SMALLINT`, `severity`, `outcome`, `features JSONB`, `reasons JSONB`, `status`, `note`, `created_at`, `updated_at` |
 | `ingest_state` | `stream TEXT` (`live`, `backfill`) | `covered_until`, `walk_stop_ts`, `resume_cursor`, `updated_at` |
@@ -198,7 +214,8 @@ Per committed batch, in one database transaction:
    (condition id, title, slug, event slug) and tokens (token id, outcome).
 2. Ensure the month partitions exist.
 3. Insert trades with `ON CONFLICT DO NOTHING RETURNING trade_key`.
-4. For rows actually inserted: add to `wallet_token_stats`.
+4. For rows actually inserted: add to `wallet_token_stats` and to
+   `market_daily`.
 5. For transactions whose rows were all inserted in this batch: derive
    counterparty pairs and add to `pair_daily`. Two rows: one pair. More than
    two rows: the taker is the row whose size is at least the sum of the
@@ -332,9 +349,11 @@ lists page by keyset, 50 rows.
 - Dashboard `/`: ingest lag and rows per hour (24 hours), last run per job,
   `mixed_tx` and `unpaired_tx` counts, funnel (trades 24 hours, active wallets
   24 hours, candidates evaluated, signals by severity, signals reviewed),
-  chart of signals per day by detector, top 20 wallets by highest open signal.
-- Signals `/signals`: filter by detector, severity, status, outcome, tag,
-  date range, minimum score; sort by score or time.
+  chart of signals per day by detector, chart of open signals by detector and
+  severity, top 20 wallets by highest open signal (chart and table).
+- Signals `/signals`: filter by detector, severity, status (`open` means new
+  or watching), outcome, tag, date range, minimum score; sort by score or
+  time, descending or ascending.
 - Signal `/signals/{id}`: features and reasons, the trades behind it, links to
   wallet and market, form to set status and note.
 - Wallet `/wallets/{address}`: profile and stats, signals, positions per
@@ -346,6 +365,29 @@ lists page by keyset, 50 rows.
   Without a wallet or market filter the time range is limited to 24 hours.
 - Search `/search?q=`: an address (full or prefix of at least 6 characters),
   wallet name or pseudonym, market title or slug (trigram indexes).
+- Statistics `/stats?days=`: for 1, 7, 30 or 90 UTC days (today included):
+  totals (volume, trade rows, markets traded, signals created), volume by tag
+  (chart of the 15 largest, table of the 50 largest), volume per day, volume
+  per day of the 5 largest tags, signals by tag and detector, the 20 markets
+  with the highest volume. Volume is half of `market_daily.shares`: the
+  shares matched, which is the figure Polymarket reports as the volume of a
+  market. A market counts for each of its tags, so the figures by tag overlap;
+  the page says so and states which share of the volume is in markets with a
+  tag. No query of these pages reads `trades`.
+- Market list `/markets?days=&tag=`: the 100 markets with the highest volume
+  in the period, optionally of one tag (slug), with their open signals.
+- Charts: a bar or point that stands for a list links to it (a tag to its
+  markets, a day or hour to its trades, a detector, severity or day to its
+  signals, a wallet to its page). Links are paths of this site only. Each
+  chart has the same numbers and links as a table next to it.
+- Tables: a table that holds all the rows it shows sorts in the browser when
+  a column header is selected (`static/sort.js`). The signal list sorts on
+  the server by score or time, in both directions, over all pages. The trade
+  list stays newest first; sorting it in the browser orders the rows of the
+  page shown, and the page says so.
+- One dark colour scheme (`static/app.css`). The chart colours are custom
+  properties in a fixed order chosen so that neighbouring series stay apart
+  for readers with a colour vision deficiency; at most five series per chart.
 - Every page with signals shows the line: "Signals are statistical
   indicators for manual review, not evidence of wrongdoing."
 - Wallet names, market titles and notes are untrusted text: templates escape

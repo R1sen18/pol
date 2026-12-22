@@ -7,6 +7,7 @@ from urllib.parse import quote, urlencode
 from fastapi import APIRouter, HTTPException, Request
 
 from polscan.web.app import templates
+from polscan.web.charts import trades_of_hour_url
 from polscan.web.deps import Conn
 from polscan.web.queries.markets import (
     HOURLY_PRICE_MAX_TRADES,
@@ -22,8 +23,13 @@ CHART_DAYS = 30
 CHART_STEP = Decimal("0.0001")
 
 
-def _chart(prices: dict[str, list[tuple[datetime, Decimal]]]) -> tuple[dict, list]:
-    """The Chart.js spec of `charts.js` and the same numbers as table rows (hour, prices)."""
+def _chart(
+    prices: dict[str, list[tuple[datetime, Decimal]]], condition_id: str
+) -> tuple[dict, list]:
+    """The Chart.js spec of `charts.js` and the same numbers as table rows (hour, prices).
+
+    A point links to the market's trades of its hour.
+    """
     hours = sorted({h for series in prices.values() for h, _ in series})
     by_outcome = {name: dict(series) for name, series in prices.items()}
     labels = [h.strftime("%Y-%m-%d %H:00") for h in hours]
@@ -39,6 +45,7 @@ def _chart(prices: dict[str, list[tuple[datetime, Decimal]]]) -> tuple[dict, lis
             {"label": name, "data": [cell(name, h) for h in hours], "spanGaps": True}
             for name in by_outcome
         ],
+        "links": [trades_of_hour_url(h, market=condition_id) for h in hours],
         "x_title": "Hour (UTC)",
         "y_title": "Average trade price",
     }
@@ -58,7 +65,7 @@ def market_page(request: Request, conn: Conn, condition_id: str):
     # still shows its last month; the window stays bounded either way.
     chart_end = market.last_trade_ts or datetime.now(UTC)
     prices = market_hourly_prices(conn, market.id, days=CHART_DAYS, now=chart_end)
-    spec, chart_rows = _chart(prices)
+    spec, chart_rows = _chart(prices, market.condition_id)
     context = {
         "m": market,
         "chart": spec,

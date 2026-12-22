@@ -1,30 +1,30 @@
 {#- Shared trade table. Expects `trades`: a list of `polscan.web.queries.signals.TradeView`. -#}
 {% if trades %}
-<table>
+<table class="sortable">
   <thead>
     <tr>
-      <th>Time</th>
-      <th>Wallet</th>
-      <th>Market</th>
-      <th>Outcome</th>
-      <th>Side</th>
-      <th class="num">Price</th>
-      <th class="num">Shares</th>
-      <th class="num">Cash</th>
+      <th data-sort="text">Time</th>
+      <th data-sort="text">Wallet</th>
+      <th data-sort="text">Market</th>
+      <th data-sort="text">Outcome</th>
+      <th data-sort="text">Side</th>
+      <th class="num" data-sort="num">Price</th>
+      <th class="num" data-sort="num">Shares</th>
+      <th class="num" data-sort="num">Cash</th>
       <th>Transaction</th>
     </tr>
   </thead>
   <tbody>
     {% for t in trades %}
     <tr>
-      <td>{{ t.ts | ts }}</td>
+      <td data-value="{{ t.ts.isoformat() }}">{{ t.ts | ts }}</td>
       <td><a class="mono" href="/wallets/{{ t.wallet_address }}">{{ t.wallet_address | short_addr }}</a></td>
       <td><a href="/markets/{{ t.market_condition_id }}">{{ t.market_title or (t.market_condition_id | short_addr) }}</a></td>
       <td>{{ t.outcome or "" }}</td>
       <td>{{ t.side }}</td>
       <td class="num">{{ t.price }}</td>
-      <td class="num">{{ t.size | shares }}</td>
-      <td class="num">{{ t.cash_usd | usd }}</td>
+      <td class="num" data-value="{{ t.size }}">{{ t.size | shares }}</td>
+      <td class="num" data-value="{{ t.cash_usd }}">{{ t.cash_usd | usd }}</td>
       <td><a class="mono" href="https://polygonscan.com/tx/{{ t.tx_hash }}" rel="noopener noreferrer">{{ t.tx_hash | short_addr }}</a></td>
     </tr>
     {% endfor %}

@@ -191,3 +191,43 @@ def test_date_filter_at_the_calendar_limits_is_not_a_server_error(client, conn):
         assert r.status_code == 200 and ids_in(r.text) == [a], params
     assert ids_in(client.get("/signals", params={"date_from": "9999-12-31"}).text) == []
     assert ids_in(client.get("/signals", params={"date_to": "0001-01-01"}).text) == []
+
+
+def test_status_open_means_new_or_watching(client, conn):
+    w = add_wallet(conn)
+    new = add_signal(conn, w, score=10, status="new")
+    watching = add_signal(conn, w, score=20, status="watching")
+    add_signal(conn, w, score=30, status="dismissed")
+    add_signal(conn, w, score=40, status="escalated")
+    r = client.get("/signals", params={"status": "open"})
+    assert ids_in(r.text) == [watching, new]
+    assert '<option value="open" selected>' in r.text
+
+
+def test_ascending_order_pages_through_every_signal(client, conn):
+    w = add_wallet(conn)
+    ids = [add_signal(conn, w, score=score) for score in (50, 10, 50, 30)]
+    by_score = [ids[1], ids[3], ids[0], ids[2]]
+    assert ids_in(client.get("/signals", params={"dir": "asc"}).text) == by_score
+    assert ids_in(client.get("/signals", params={"sort": "time", "dir": "asc"}).text) == sorted(ids)
+    first = list_signals(conn, SignalFilter(dir="asc"), None, limit=3)
+    rest = list_signals(conn, SignalFilter(dir="asc"), decode_cursor(first.next_cursor), limit=3)
+    assert [r.id for r in first.rows + rest.rows] == by_score and rest.next_cursor is None
+    by_time = list_signals(conn, SignalFilter(sort="time", dir="asc"), None, limit=3)
+    rest = list_signals(
+        conn, SignalFilter(sort="time", dir="asc"), decode_cursor(by_time.next_cursor), limit=3
+    )
+    assert [r.id for r in by_time.rows + rest.rows] == sorted(ids)
+    assert client.get("/signals", params={"dir": "sideways"}).status_code == 422
+
+
+def test_column_headers_sort_on_the_server(client, conn):
+    add_signal(conn, add_wallet(conn), score=10)
+    body = client.get("/signals", params={"severity": "medium"}).text
+    # Sorted by score, highest first: the score header reverses, the time header starts newest.
+    assert 'aria-sort="descending"' in body
+    assert 'href="/signals?severity=medium&amp;min_score=0&amp;sort=score&amp;dir=asc"' in body
+    assert 'href="/signals?severity=medium&amp;min_score=0&amp;sort=time&amp;dir=desc"' in body
+    body = client.get("/signals", params={"sort": "time", "dir": "asc"}).text
+    assert 'aria-sort="ascending"' in body
+    assert 'href="/signals?min_score=0&amp;sort=time&amp;dir=desc"' in body

@@ -17,6 +17,9 @@ local web interface. Signals are leads for manual review, never accusations.
    - plan 1: foundation and trade ingestion (first)
    - plan 2: enrichment and detection (after plan 1)
    - plan 3: web interface (after plan 1, may run in parallel with plan 2)
+4. All three plans are complete. Later owner requests (2026-12-22: statistics
+   pages, charts that link to filtered pages, sortable tables, dark theme)
+   have no plan file; the spec records them in sections 2 and 7.4.
 
 ## How to work
 
@@ -59,7 +62,7 @@ local web interface. Signals are leads for manual review, never accusations.
 | `uv run polscan ingest run` | live ingest loop |
 | `uv run polscan ingest backfill --days N` | load history (feed serves at most the previous month) |
 | `uv run polscan enrich run`, `uv run polscan detect run` | plan 2 loops |
-| `uv run polscan web` | web interface on 127.0.0.1:8000 |
+| `uv run polscan web` | web interface on 127.0.0.1:8000 (`/stats` and `/markets` read `market_daily`) |
 
 ## Environment notes
 
