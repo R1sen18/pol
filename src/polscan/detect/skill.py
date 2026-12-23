@@ -4,6 +4,12 @@ A wallet's resolved positions, one per event, are compared with the win
 probabilities implied by its average buy prices: with `p` the price of each
 position, `expected = sum(p)`, `variance = sum(p * (1 - p))` and
 `z = (wins - expected) / sqrt(variance)`. One signal per wallet.
+
+Two kinds of markets are left out, because a high win rate there has an
+ordinary explanation: markets with one of the `skill_excluded_tags` (their
+result follows a public price within minutes or hours, so being fast wins),
+and markets in which the wallet bought more than one outcome (market making
+or arbitrage, not a bet on one result).
 """
 
 from collections.abc import Sequence
@@ -20,7 +26,7 @@ DETECTOR = "skill"
 
 # Score formula `SCORE_AT_MIN_Z + SCORE_PER_Z * (z - skill_min_z)`, clamped to 0..100.
 SCORE_AT_MIN_Z = 50
-SCORE_PER_Z = 10
+SCORE_PER_Z = 5
 MAX_SCORE = 100
 
 
@@ -93,26 +99,43 @@ def score_skill(positions: Sequence[SkillPosition], cfg: DetectSettings) -> Skil
 
 # One position per wallet and event (a market without a Gamma event is its own event), the one
 # with the largest buy_cash; ties go to the lowest token id so repeated runs pick the same row.
-# The positions are summed in the database, the same sums as `_measure`, so that one row per
-# wallet is read instead of one per position. Returned are wallets with at least :min_positions
-# positions and wallets that already have a signal, whatever their number of positions.
+# `bought` holds every outcome the wallet bought for at least :min_cash outside the excluded
+# markets, resolved or not and whatever was sold later, so that `outcomes` counts the sides of
+# a market the wallet took. The positions are summed in the database, the same sums as
+# `_measure`, so that one row per wallet is read instead of one per position. Returned are
+# wallets with at least :min_positions positions and wallets that already have a signal,
+# whatever their number of positions.
 _MEASURES_SQL = text(
     """
-    WITH pos AS (
-        SELECT DISTINCT ON (s.wallet_id, coalesce(m.event_id, -m.id))
-               s.wallet_id,
-               s.buy_cash / s.buy_shares AS price,
-               k.final_price = 1 AS won,
-               (s.buy_shares - s.sell_shares) * k.final_price - (s.buy_cash - s.sell_cash)
-                   AS profit
+    WITH excluded AS (
+        SELECT DISTINCT mt.market_id
+        FROM market_tags mt
+        JOIN tags t ON t.id = mt.tag_id
+        WHERE t.slug = ANY(CAST(:excluded_tags AS text[]))
+    ),
+    bought AS (
+        SELECT s.wallet_id, s.token_id, s.buy_cash, s.buy_shares, s.sell_cash, s.sell_shares,
+               k.market_id, k.resolved, k.final_price,
+               count(*) OVER (PARTITION BY s.wallet_id, k.market_id) AS outcomes
         FROM wallet_token_stats s
         JOIN tokens k ON k.id = s.token_id
-        JOIN markets m ON m.id = k.market_id
-        WHERE k.resolved
-          AND k.final_price IN (0, 1)
-          AND s.buy_shares - s.sell_shares > 0
-          AND s.buy_cash >= :min_cash
-        ORDER BY s.wallet_id, coalesce(m.event_id, -m.id), s.buy_cash DESC, s.token_id
+        WHERE s.buy_cash >= :min_cash
+          AND k.market_id NOT IN (SELECT market_id FROM excluded)
+    ),
+    pos AS (
+        SELECT DISTINCT ON (b.wallet_id, coalesce(m.event_id, -m.id))
+               b.wallet_id,
+               b.buy_cash / b.buy_shares AS price,
+               b.final_price = 1 AS won,
+               (b.buy_shares - b.sell_shares) * b.final_price - (b.buy_cash - b.sell_cash)
+                   AS profit
+        FROM bought b
+        JOIN markets m ON m.id = b.market_id
+        WHERE b.outcomes = 1
+          AND b.resolved
+          AND b.final_price IN (0, 1)
+          AND b.buy_shares - b.sell_shares > 0
+        ORDER BY b.wallet_id, coalesce(m.event_id, -m.id), b.buy_cash DESC, b.token_id
     )
     SELECT wallet_id,
            count(*) AS positions,
@@ -142,7 +165,16 @@ def _features(m: _Measure) -> dict:
     }
 
 
-def _reasons(m: _Measure) -> list[str]:
+def _not_counted(cfg: DetectSettings) -> str:
+    two_sided = "markets in which the wallet bought more than one outcome"
+    tags = list(cfg.skill_excluded_tags)
+    if not tags:
+        return f"Not counted: {two_sided}"
+    listed = tags[0] if len(tags) == 1 else f"{', '.join(tags[:-1])} or {tags[-1]}"
+    return f"Not counted: markets tagged {listed}, and {two_sided}"
+
+
+def _reasons(m: _Measure, cfg: DetectSettings) -> list[str]:
     reasons = [
         f"{m.wins} of {m.positions} resolved positions on distinct events won; "
         f"{float(m.expected):.1f} wins expected from the average buy prices",
@@ -151,6 +183,7 @@ def _reasons(m: _Measure) -> list[str]:
     z = m.z
     if z is not None:
         reasons.insert(1, f"wins are {z:.1f} standard deviations above the expected number")
+    reasons.append(_not_counted(cfg))
     return reasons
 
 
@@ -162,6 +195,7 @@ def run_skill(conn: Connection, cfg: DetectSettings, now: datetime) -> DetectorR
         {
             "min_cash": cfg.skill_min_position_cash,
             "min_positions": cfg.skill_min_positions,
+            "excluded_tags": list(cfg.skill_excluded_tags),
             "detector": DETECTOR,
         },
     )
@@ -186,7 +220,7 @@ def run_skill(conn: Connection, cfg: DetectSettings, now: datetime) -> DetectorR
                 wallet_id=wallet_id,
                 score=0 if scored is None else scored.score,
                 features=_features(m),
-                reasons=_reasons(m),
+                reasons=_reasons(m, cfg),
             )
         )
     result.signals = upsert_signals(conn, signals, now)

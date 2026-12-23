@@ -36,10 +36,16 @@ class InsiderInput:
     wallet_origin_ts: datetime | None
     distinct_markets: int
     resolved_at: datetime | None
-    buy_cash_24h: Decimal
-    buy_cash_72h: Decimal
+    # Buy cash inside the two timing windows before `resolved_at`.
+    buy_cash_short_window: Decimal
+    buy_cash_long_window: Decimal
     deposits_before: Decimal
     final_price: Decimal | None
+    # Time from the market's start to its resolution, and the two timing windows cut to
+    # their share of it (see `_SELECT`); None while unresolved or without a start date.
+    market_lifetime: timedelta | None
+    timing_short_window: timedelta | None
+    timing_long_window: timedelta | None
     # False when `wallet_origin_ts` is not a join date.
     join_date_known: bool = True
 
@@ -67,6 +73,25 @@ def _age_text(age: timedelta) -> str:
     if hours < 24:
         return f"{hours:.1f} hours"
     return f"{hours / 24:.1f} days"
+
+
+def _count(number: str, unit: str) -> str:
+    return f"{number} {unit}" if number == "1" else f"{number} {unit}s"
+
+
+def _span_text(span: timedelta) -> str:
+    """A window or lifetime in the unit that fits it: "30 seconds", "24 hours", "5.0 days"."""
+    seconds = Decimal(span.total_seconds())
+    if seconds < 60:
+        return _count(f"{seconds:.0f}", "second")
+    if seconds < 3600:
+        return _count(f"{seconds / 60:.0f}", "minute")
+    hours = seconds / 3600
+    if hours >= 96:
+        return f"{hours / 24:.1f} days"
+    if hours == hours.to_integral_value():
+        return _count(f"{hours:.0f}", "hour")
+    return f"{hours:.1f} hours"
 
 
 def _fresh_reason(age: timedelta, join_date_known: bool) -> str:
@@ -121,20 +146,35 @@ def score_insider(x: InsiderInput, cfg: DetectSettings) -> InsiderScore:
             reasons.append(f"Net cash in this position is {x.net_cash:,.0f} USDC")
             break
 
-    if x.resolved_at is not None and x.buy_cash > 0:
+    if (
+        x.resolved_at is not None
+        and x.buy_cash > 0
+        and x.market_lifetime is not None
+        and x.timing_short_window is not None
+        and x.timing_long_window is not None
+    ):
         windows = zip(
             cfg.insider_timing_hours,
-            (x.buy_cash_24h, x.buy_cash_72h),
+            cfg.insider_timing_lifetime_share,
+            (x.timing_short_window, x.timing_long_window),
+            (x.buy_cash_short_window, x.buy_cash_long_window),
             cfg.insider_timing_points,
             strict=True,
         )
-        for hours, cash, pts in windows:
+        for hours, lifetime_share, window, cash, pts in windows:
             share = cash / x.buy_cash
             if share >= cfg.insider_timing_share:
                 points["timing"] = pts
-                reasons.append(
-                    f"{share:.0%} of the buy cash was spent within {hours} hours before resolution"
+                reason = (
+                    f"{share:.0%} of the buy cash was spent within {_span_text(window)} "
+                    "before resolution"
                 )
+                if window < timedelta(hours=hours):
+                    reason += (
+                        f", the last {lifetime_share:.0%} of the {_span_text(x.market_lifetime)} "
+                        "between the market's start and its resolution"
+                    )
+                reasons.append(reason)
                 break
 
     if x.buy_cash > 0 and x.deposits_before >= cfg.insider_funding_share * x.buy_cash:
@@ -214,35 +254,50 @@ SELECT q.*,
             ELSE COALESCE(q.first_trade_ts, q.first_fill_ts)
        END AS wallet_origin_ts,
        q.join_date IS NOT NULL AS join_date_known,
-       CASE WHEN q.resolved_at IS NULL THEN 0 ELSE (
+       CASE WHEN q.timing_short_window IS NULL THEN 0 ELSE (
            SELECT COALESCE(sum(t.cash_usd), 0) FROM trades t
            WHERE t.wallet_id = q.wallet_id AND t.token_id = q.token_id AND t.side = 1
-             AND t.ts >= q.resolved_at - :window_short AND t.ts <= q.resolved_at
-       ) END AS buy_cash_24h,
-       CASE WHEN q.resolved_at IS NULL THEN 0 ELSE (
+             AND t.ts >= q.resolved_at - q.timing_short_window AND t.ts <= q.resolved_at
+       ) END AS buy_cash_short_window,
+       CASE WHEN q.timing_long_window IS NULL THEN 0 ELSE (
            SELECT COALESCE(sum(t.cash_usd), 0) FROM trades t
            WHERE t.wallet_id = q.wallet_id AND t.token_id = q.token_id AND t.side = 1
-             AND t.ts >= q.resolved_at - :window_long AND t.ts <= q.resolved_at
-       ) END AS buy_cash_72h,
+             AND t.ts >= q.resolved_at - q.timing_long_window AND t.ts <= q.resolved_at
+       ) END AS buy_cash_long_window,
        (
            SELECT COALESCE(sum(d.usdc), 0) FROM wallet_deposits d
            WHERE d.wallet_id = q.wallet_id
              AND d.ts >= q.first_fill_ts - :funding_window AND d.ts <= q.first_fill_ts
        ) AS deposits_before
 FROM (
-    SELECT s.wallet_id, s.token_id, k.market_id,
-           s.buy_cash, s.buy_shares, s.buy_cash - s.sell_cash AS net_cash,
-           COALESCE(s.first_ts, s.last_ts, s.updated_at) AS first_fill_ts,
-           w.join_date, w.first_trade_ts, w.stats_fetched_at,
-           COALESCE(w.distinct_markets, o.n) AS distinct_markets,
-           w.distinct_markets AS api_markets, o.n AS own_markets,
-           m.resolved_at, k.final_price
-    FROM cand c
-    JOIN wallet_token_stats s ON s.wallet_id = c.wallet_id AND s.token_id = c.token_id
-    JOIN wallets w ON w.id = s.wallet_id
-    JOIN tokens k ON k.id = s.token_id
-    JOIN markets m ON m.id = k.market_id
-    LEFT JOIN own_markets o ON o.wallet_id = s.wallet_id
+    -- A timing window is its full length or its share of the market's lifetime, whichever
+    -- is shorter: in a market that runs for a day, a buy 20 hours before resolution is not
+    -- late. Without a lifetime (unresolved, no start date, or a start date that is not
+    -- before the resolution) there is no window.
+    SELECT p.*,
+           CASE WHEN p.market_lifetime IS NOT NULL THEN LEAST(
+               :window_short, p.market_lifetime * CAST(:share_short AS double precision)
+           ) END AS timing_short_window,
+           CASE WHEN p.market_lifetime IS NOT NULL THEN LEAST(
+               :window_long, p.market_lifetime * CAST(:share_long AS double precision)
+           ) END AS timing_long_window
+    FROM (
+        SELECT s.wallet_id, s.token_id, k.market_id,
+               s.buy_cash, s.buy_shares, s.buy_cash - s.sell_cash AS net_cash,
+               COALESCE(s.first_ts, s.last_ts, s.updated_at) AS first_fill_ts,
+               w.join_date, w.first_trade_ts, w.stats_fetched_at,
+               COALESCE(w.distinct_markets, o.n) AS distinct_markets,
+               w.distinct_markets AS api_markets, o.n AS own_markets,
+               m.resolved_at, k.final_price,
+               CASE WHEN m.resolved_at > m.start_date THEN m.resolved_at - m.start_date
+               END AS market_lifetime
+        FROM cand c
+        JOIN wallet_token_stats s ON s.wallet_id = c.wallet_id AND s.token_id = c.token_id
+        JOIN wallets w ON w.id = s.wallet_id
+        JOIN tokens k ON k.id = s.token_id
+        JOIN markets m ON m.id = k.market_id
+        LEFT JOIN own_markets o ON o.wallet_id = s.wallet_id
+    ) p
 ) q
 ORDER BY q.wallet_id, q.token_id
 """
@@ -253,6 +308,8 @@ def _json(value):
         return str(value)
     if isinstance(value, datetime):
         return value.isoformat()
+    if isinstance(value, timedelta):
+        return _span_text(value)
     return value
 
 
@@ -265,12 +322,15 @@ def run_insider(
 ) -> DetectorResult:
     """Evaluate the changed candidates and store their signals."""
     short_hours, long_hours = cfg.insider_timing_hours
+    share_short, share_long = cfg.insider_timing_lifetime_share
     sql = _SELECT.format(cand=_ALL if since is None else _CHANGED_SINCE)
     params = {
         "detector": DETECTOR,
         "min_net": cfg.insider_min_net_cash,
         "window_short": timedelta(hours=short_hours),
         "window_long": timedelta(hours=long_hours),
+        "share_short": share_short,
+        "share_long": share_long,
         "funding_window": timedelta(hours=cfg.insider_funding_hours),
     }
     if since is not None:
@@ -295,10 +355,13 @@ def run_insider(
             wallet_origin_ts=r.wallet_origin_ts,
             distinct_markets=r.distinct_markets,
             resolved_at=r.resolved_at,
-            buy_cash_24h=r.buy_cash_24h,
-            buy_cash_72h=r.buy_cash_72h,
+            buy_cash_short_window=r.buy_cash_short_window,
+            buy_cash_long_window=r.buy_cash_long_window,
             deposits_before=r.deposits_before,
             final_price=r.final_price,
+            market_lifetime=r.market_lifetime,
+            timing_short_window=r.timing_short_window,
+            timing_long_window=r.timing_long_window,
             join_date_known=r.join_date_known,
         )
         s = score_insider(x, cfg)

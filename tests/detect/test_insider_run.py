@@ -29,8 +29,11 @@ def _wallet(conn, **cols) -> int:
 
 
 def _position(conn, wallet_id: int, *, resolved: bool = True, net=Decimal("60000"), **stats):
-    """A 60000 USDC buy of 400000 shares at NOW; resolves (won) 10 hours later when `resolved`."""
-    market_cols = {"resolved_at": NOW + 10 * HOUR} if resolved else {}
+    """A 60000 USDC buy of 400000 shares at NOW in a market that started 30 days before;
+    resolves (won) 10 hours later when `resolved`."""
+    market_cols = {"start_date": NOW - 30 * DAY}
+    if resolved:
+        market_cols["resolved_at"] = NOW + 10 * HOUR
     token_cols = (
         {"resolved": True, "final_price": Decimal("1"), "resolved_recorded_at": OLD}
         if resolved
@@ -89,7 +92,12 @@ def test_fresh_wallet_large_winning_position_becomes_high_signal(conn):
         "timing": 10,
         "funding": 10,
     }
-    assert features["buy_cash_24h"] == "60000"
+    assert features["buy_cash_short_window"] == "60000"
+    assert (features["timing_short_window"], features["timing_long_window"]) == (
+        "24 hours",
+        "72 hours",
+    )
+    assert features["market_lifetime"] == "30.4 days"
     assert features["deposits_before"] == "60000"
     assert features["first_fill_ts"] == NOW.isoformat()
     assert features["resolved_at"] == (NOW + 10 * HOUR).isoformat()
@@ -98,7 +106,7 @@ def test_fresh_wallet_large_winning_position_becomes_high_signal(conn):
 
 def test_trades_and_deposits_outside_the_windows_are_not_counted(conn):
     w = _wallet(conn)
-    m = add_market(conn, resolved_at=NOW + 100 * HOUR)
+    m = add_market(conn, start_date=NOW - 30 * DAY, resolved_at=NOW + 100 * HOUR)
     t = add_token(conn, m, resolved=True, final_price=Decimal("1"), resolved_recorded_at=OLD)
     add_wallet_token_stats(
         conn,
@@ -123,12 +131,104 @@ def test_trades_and_deposits_outside_the_windows_are_not_counted(conn):
     add_deposit(conn, add_wallet(conn), ts=NOW - HOUR, usdc=Decimal("50000"))
     run_insider(conn, CFG, NOW, since=None)
     f = one(conn, "SELECT features FROM signals")[0]
-    assert (f["buy_cash_24h"], f["buy_cash_72h"], f["deposits_before"]) == (
+    assert (f["buy_cash_short_window"], f["buy_cash_long_window"], f["deposits_before"]) == (
         "10000",
         "30000",
         "1000",
     )
     assert (f["points"]["timing"], f["points"]["funding"]) == (5, 0)
+
+
+def _timed_market(conn, wallet_id, *, start, resolved_at, buys):
+    """A resolved (won) market with one 60000 USDC position bought in `buys` (time, cash)."""
+    cols = {} if start is None else {"start_date": start}
+    m = add_market(conn, resolved_at=resolved_at, **cols)
+    t = add_token(conn, m, resolved=True, final_price=Decimal("1"), resolved_recorded_at=OLD)
+    add_wallet_token_stats(
+        conn,
+        wallet_id,
+        t,
+        buy_shares=Decimal("400000"),
+        buy_cash=Decimal("60000"),
+        first_ts=NOW,
+        updated_at=OLD,
+    )
+    for ts, cash in buys:
+        add_trade(conn, wallet_id, t, ts=ts, side=1, cash_usd=Decimal(cash))
+    return t
+
+
+def _timing(conn, token_id):
+    f = one(conn, f"SELECT features FROM signals WHERE token_id = {token_id}")[0]
+    return (
+        f["timing_short_window"],
+        f["timing_long_window"],
+        f["buy_cash_short_window"],
+        f["buy_cash_long_window"],
+        f["points"]["timing"],
+    )
+
+
+def test_timing_windows_shrink_with_the_lifetime_of_the_market(conn):
+    w = _wallet(conn)
+    end = NOW + 10 * HOUR
+    # a market of 24 hours: the windows are its last 2.4 and 7.2 hours
+    day = dict(start=end - 24 * HOUR, resolved_at=end)
+    all_early = _timed_market(conn, w, **day, buys=[(end - 8 * HOUR, "60000")])
+    long_only = _timed_market(
+        conn,
+        w,
+        **day,
+        buys=[
+            (end - 432 * MIN, "20000"),  # 7.2 hours before: first instant of the long window
+            (end - 145 * MIN, "10000"),  # just outside the short window
+            (end - 144 * MIN, "5000"),  # 2.4 hours before: first instant of the short window
+            (end - 433 * MIN, "25000"),  # outside both
+        ],
+    )
+    short = _timed_market(conn, w, **day, buys=[(end - HOUR, "30000"), (end - 9 * HOUR, "30000")])
+    # exactly 10 days: the full 24 and 72 hours
+    ten_days = _timed_market(
+        conn, w, start=end - 10 * DAY, resolved_at=end, buys=[(end - 24 * HOUR, "60000")]
+    )
+    run_insider(conn, CFG, NOW, since=None)
+    assert _timing(conn, all_early) == ("2.4 hours", "7.2 hours", "0", "0", 0)
+    assert _timing(conn, long_only) == ("2.4 hours", "7.2 hours", "5000", "35000", 5)
+    assert _timing(conn, short) == ("2.4 hours", "7.2 hours", "30000", "30000", 10)
+    assert _timing(conn, ten_days) == ("24 hours", "72 hours", "60000", "60000", 10)
+    reasons = one(conn, f"SELECT reasons FROM signals WHERE token_id = {short}")[0]
+    assert (
+        "50% of the buy cash was spent within 2.4 hours before resolution, the last 10% of the "
+        "24 hours between the market's start and its resolution"
+    ) in reasons
+
+
+def test_market_without_a_start_date_gets_no_timing_points(conn):
+    w = _wallet(conn)
+    end = NOW + 10 * HOUR
+    unknown = _timed_market(conn, w, start=None, resolved_at=end, buys=[(end - HOUR, "60000")])
+    backwards = _timed_market(
+        conn, w, start=end + HOUR, resolved_at=end, buys=[(end - HOUR, "60000")]
+    )
+    run_insider(conn, CFG, NOW, since=None)
+    for token_id in (unknown, backwards):
+        assert _timing(conn, token_id) == (None, None, "0", "0", 0)
+        f, reasons = one(conn, f"SELECT features, reasons FROM signals WHERE token_id = {token_id}")
+        assert f["market_lifetime"] is None
+        assert not any("before resolution" in r for r in reasons)
+
+
+def test_lifetime_shares_are_a_setting(conn):
+    w = _wallet(conn)
+    end = NOW + 10 * HOUR
+    t = _timed_market(
+        conn, w, start=end - 24 * HOUR, resolved_at=end, buys=[(end - 6 * HOUR, "60000")]
+    )
+    half = CFG.model_copy(
+        update={"insider_timing_lifetime_share": (Decimal("0.25"), Decimal("0.5"))}
+    )
+    run_insider(conn, half, NOW, since=None)
+    assert _timing(conn, t) == ("6 hours", "12 hours", "60000", "60000", 10)
 
 
 def test_candidate_without_stats_waits_and_requests_them(conn):

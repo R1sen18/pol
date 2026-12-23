@@ -18,8 +18,9 @@ local web interface. Signals are leads for manual review, never accusations.
    - plan 2: enrichment and detection (after plan 1)
    - plan 3: web interface (after plan 1, may run in parallel with plan 2)
 4. All three plans are complete. Later owner requests (2026-12-22: statistics
-   pages, charts that link to filtered pages, sortable tables, dark theme)
-   have no plan file; the spec records them in sections 2 and 7.4.
+   pages, charts that link to filtered pages, sortable tables, dark theme;
+   2026-12-23: scoring changes of the skill and insider detectors) have no
+   plan file; the spec records them in sections 2, 7.3 and 7.4.
 
 ## How to work
 

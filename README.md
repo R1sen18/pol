@@ -280,8 +280,12 @@ Insider-style position (`insider`, one signal per wallet and token): a
 position with a net cash outlay of at least 5,000 USDC is scored on six
 observations: how young the wallet was at its first fill, how few markets it
 trades, how low the average buy price was (a long shot), the size, how much
-of the buying fell within 24 or 72 hours before the resolution, and whether
-deposits shortly before the first fill funded it. The detector asks the
+of the buying fell shortly before the resolution, and whether
+deposits shortly before the first fill funded it. "Shortly before" is the
+last 24 hours (10 points) or 72 hours (5 points), but at most a tenth or
+three tenths of the time between the market's start and its resolution: in a
+market that runs for one day the windows are its last 2.4 and 7.2 hours. A
+market without a known start date gets no timing points. The detector asks the
 enrich loop for the wallet's statistics first and evaluates the position once
 they are at most 24 hours old. A lost position's score is multiplied by 0.25,
 which usually drops it below the storage threshold.
@@ -301,8 +305,14 @@ Abnormally successful wallet (`skill`, one signal per wallet): the wallet's
 resolved positions, one per event, are compared with the win probabilities
 implied by its own buy prices. A signal needs at least 20 positions, a win
 count at least 3 standard deviations above the expected number and at least
-5,000 USDC profit; the score is 50 at 3 standard deviations plus 10 per
-further standard deviation.
+5,000 USDC profit; the score is 50 at 3 standard deviations plus 5 per
+further standard deviation (70 at 7, 100 from 13). Two kinds of markets are
+not counted, because winning often there has an ordinary explanation:
+markets tagged `up-or-down`, `crypto-prices`, `5M`, `15M` or `1H`, whose
+result follows a public price within minutes or hours, and markets in which
+the wallet bought more than one outcome for at least 100 USDC each (market
+making or arbitrage). Other crypto markets count. A market the enrich loop
+has not described yet has no tags and counts until it has.
 
 Wash and self trading (`wash_self`, `wash_pair`, one signal per wallet pair
 and UTC day): a wallet on both sides of its own fills with at least 1,000
@@ -333,6 +343,7 @@ list of its points go together, element by element.
 | `POLSCAN_DETECT_INSIDER_SIZE_CASH` | `[50000, 20000, 5000]` | lowest net cash (USDC) for the size points |
 | `POLSCAN_DETECT_INSIDER_SIZE_POINTS` | `[15, 10, 5]` | points for those sizes |
 | `POLSCAN_DETECT_INSIDER_TIMING_HOURS` | `[24, 72]` | windows before the resolution for the timing points |
+| `POLSCAN_DETECT_INSIDER_TIMING_LIFETIME_SHARE` | `[0.1, 0.3]` | largest share of the market's lifetime (start to resolution) each window may cover |
 | `POLSCAN_DETECT_INSIDER_TIMING_SHARE` | `0.5` | minimum share of the buy cash inside a window |
 | `POLSCAN_DETECT_INSIDER_TIMING_POINTS` | `[10, 5]` | points for the two windows |
 | `POLSCAN_DETECT_INSIDER_FUNDING_HOURS` | `48` | window before the first fill in which deposits count |
@@ -343,6 +354,7 @@ list of its points go together, element by element.
 | `POLSCAN_DETECT_SKILL_MIN_POSITION_CASH` | `100` | minimum buy cash (USDC) of a position to count |
 | `POLSCAN_DETECT_SKILL_MIN_Z` | `3.0` | minimum standard deviations of wins above the expected number |
 | `POLSCAN_DETECT_SKILL_MIN_PROFIT` | `5000` | minimum profit (USDC) over the counted positions |
+| `POLSCAN_DETECT_SKILL_EXCLUDED_TAGS` | `["up-or-down", "crypto-prices", "5M", "15M", "1H"]` | tag slugs of markets the skill detector does not count; `[]` counts every market |
 | `POLSCAN_DETECT_WASH_SELF_MIN_CASH` | `1000` | minimum self-trade cash (USDC) of a day |
 | `POLSCAN_DETECT_WASH_SELF_FULL_CASH` | `20000` | self-trade cash that gives the full cash points |
 | `POLSCAN_DETECT_WASH_PAIR_MIN_FILLS` | `20` | minimum fills between two wallets in a day |

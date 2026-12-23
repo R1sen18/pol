@@ -2,7 +2,7 @@ from dataclasses import replace
 from decimal import Decimal
 
 import pytest
-from helpers import DAY, HOUR, NOW, SEC
+from helpers import DAY, HOUR, MIN, NOW, SEC
 
 from polscan.detect.config import DetectSettings
 from polscan.detect.insider import InsiderInput, score_insider
@@ -17,10 +17,13 @@ BASE = InsiderInput(
     wallet_origin_ts=NOW - 12 * HOUR,
     distinct_markets=1,
     resolved_at=NOW + 10 * HOUR,
-    buy_cash_24h=Decimal("60000"),
-    buy_cash_72h=Decimal("60000"),
+    buy_cash_short_window=Decimal("60000"),
+    buy_cash_long_window=Decimal("60000"),
     deposits_before=Decimal("60000"),
     final_price=Decimal("1"),
+    market_lifetime=30 * DAY,
+    timing_short_window=24 * HOUR,
+    timing_long_window=72 * HOUR,
 )
 
 
@@ -69,8 +72,8 @@ def test_old_diversified_wallet_scores_only_size():
             distinct_markets=500,
             buy_shares=Decimal("70000"),
             net_cash=Decimal("5000"),
-            buy_cash_24h=Decimal("0"),
-            buy_cash_72h=Decimal("0"),
+            buy_cash_short_window=Decimal("0"),
+            buy_cash_long_window=Decimal("0"),
             deposits_before=Decimal("0"),
         ),
         CFG,
@@ -79,9 +82,84 @@ def test_old_diversified_wallet_scores_only_size():
 
 
 def test_timing_72h_and_unresolved():
-    assert score_insider(replace(BASE, buy_cash_24h=Decimal("100")), CFG).points["timing"] == 5
+    assert (
+        score_insider(replace(BASE, buy_cash_short_window=Decimal("100")), CFG).points["timing"]
+        == 5
+    )
     s = score_insider(replace(BASE, resolved_at=None, final_price=None), CFG)
     assert (s.points["timing"], s.outcome) == (0, "open")
+
+
+def test_unknown_market_lifetime_gives_no_timing_points_and_no_reason():
+    x = replace(BASE, market_lifetime=None, timing_short_window=None, timing_long_window=None)
+    s = score_insider(x, CFG)
+    assert (s.points["timing"], s.score, len(s.reasons)) == (0, 90, 5)
+    assert not any("before resolution" in r for r in s.reasons)
+
+
+def test_timing_reason_names_the_full_window():
+    assert (
+        "100% of the buy cash was spent within 24 hours before resolution"
+        in score_insider(BASE, CFG).reasons
+    )
+    s = score_insider(replace(BASE, buy_cash_short_window=Decimal("0")), CFG)
+    assert "100% of the buy cash was spent within 72 hours before resolution" in s.reasons
+
+
+@pytest.mark.parametrize(
+    ("lifetime", "short", "long", "cash_short", "reason"),
+    [
+        (
+            24 * HOUR,
+            144 * MIN,
+            432 * MIN,
+            "45000",
+            "75% of the buy cash was spent within 2.4 hours before resolution, the last 10% of "
+            "the 24 hours between the market's start and its resolution",
+        ),
+        (
+            24 * HOUR,
+            144 * MIN,
+            432 * MIN,
+            "0",
+            "100% of the buy cash was spent within 7.2 hours before resolution, the last 30% of "
+            "the 24 hours between the market's start and its resolution",
+        ),
+        (
+            5 * DAY,
+            12 * HOUR,
+            36 * HOUR,
+            "60000",
+            "100% of the buy cash was spent within 12 hours before resolution, the last 10% of "
+            "the 5.0 days between the market's start and its resolution",
+        ),
+        (
+            5 * MIN,
+            30 * SEC,
+            90 * SEC,
+            "60000",
+            "100% of the buy cash was spent within 30 seconds before resolution, the last 10% "
+            "of the 5 minutes between the market's start and its resolution",
+        ),
+        (
+            10 * HOUR,
+            HOUR,
+            3 * HOUR,
+            "60000",
+            "100% of the buy cash was spent within 1 hour before resolution, the last 10% of "
+            "the 10 hours between the market's start and its resolution",
+        ),
+    ],
+)
+def test_timing_reason_of_a_shortened_window(lifetime, short, long, cash_short, reason):
+    x = replace(
+        BASE,
+        market_lifetime=lifetime,
+        timing_short_window=short,
+        timing_long_window=long,
+        buy_cash_short_window=Decimal(cash_short),
+    )
+    assert reason in score_insider(x, CFG).reasons
 
 
 def test_lost_position_is_scaled_down():
@@ -205,7 +283,9 @@ def test_size_boundaries(net_cash, points):
 )
 def test_timing_boundaries(cash_24h, cash_72h, points):
     # buy cash 60000: a share of 0.5 is 30000
-    x = replace(BASE, buy_cash_24h=Decimal(cash_24h), buy_cash_72h=Decimal(cash_72h))
+    x = replace(
+        BASE, buy_cash_short_window=Decimal(cash_24h), buy_cash_long_window=Decimal(cash_72h)
+    )
     assert score_insider(x, CFG).points["timing"] == points
 
 
@@ -238,7 +318,10 @@ def test_outcomes(final_price, outcome):
 def test_lost_score_is_rounded_half_up():
     # 90 points without timing; 90 * 0.25 = 22.5 -> 23
     x = replace(
-        BASE, final_price=Decimal("0"), buy_cash_24h=Decimal("0"), buy_cash_72h=Decimal("0")
+        BASE,
+        final_price=Decimal("0"),
+        buy_cash_short_window=Decimal("0"),
+        buy_cash_long_window=Decimal("0"),
     )
     assert score_insider(x, CFG).score == 23
 
@@ -255,8 +338,8 @@ def test_position_with_only_sells_does_not_divide_by_zero():
         net_cash=Decimal("-300"),
         buy_cash=Decimal("0"),
         buy_shares=Decimal("0"),
-        buy_cash_24h=Decimal("0"),
-        buy_cash_72h=Decimal("0"),
+        buy_cash_short_window=Decimal("0"),
+        buy_cash_long_window=Decimal("0"),
         deposits_before=Decimal("0"),
     )
     s = score_insider(x, CFG)

@@ -26,6 +26,9 @@ class DetectSettings(BaseSettings):
     # insider-style position
     insider_min_net_cash: Decimal = Decimal("5000")
     insider_timing_hours: tuple[int, int] = (24, 72)
+    # Each timing window is at most this share of the time between the market's start and
+    # its resolution.
+    insider_timing_lifetime_share: tuple[Decimal, Decimal] = (Decimal("0.1"), Decimal("0.3"))
     insider_fresh_days: tuple[int, int, int] = (1, 7, 30)
     insider_fresh_points: tuple[int, int, int] = (25, 18, 8)
     insider_concentration_markets: tuple[int, int] = (3, 10)
@@ -54,6 +57,8 @@ class DetectSettings(BaseSettings):
     skill_min_position_cash: Decimal = Decimal("100")
     skill_min_z: float = 3.0
     skill_min_profit: Decimal = Decimal("5000")
+    # Tag slugs of markets whose result follows a public price within minutes or hours.
+    skill_excluded_tags: tuple[str, ...] = ("up-or-down", "crypto-prices", "5M", "15M", "1H")
 
     # wash and self trading
     wash_self_min_cash: Decimal = Decimal("1000")

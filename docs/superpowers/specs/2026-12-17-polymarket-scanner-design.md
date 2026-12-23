@@ -43,6 +43,30 @@ are 1, 7, 30 and 90 days; tags that record how Polymarket lists or rewards a
 market (`hide-from-new`, `earn-*`, `rewards-*`) are left out of the
 statistics by tag.
 
+### Made by the owner (2026-12-23)
+
+The owner found that wallets winning often in short crypto price markets
+dominate the signals and approved four changes to the scoring (section 7.3):
+
+| Topic | Decision |
+| - | - |
+| Price markets | The skill detector does not count markets whose result follows a public price within minutes or hours |
+| Both outcomes | The skill detector does not count a market in which the wallet bought more than one outcome |
+| Skill score | The scale is stretched so that the highest scores differ |
+| Timing | The insider timing windows are relative to the lifetime of the market |
+
+The numbers were chosen by the planner and are settings or constants: the
+excluded markets are those tagged `up-or-down`, `crypto-prices`, `5M`, `15M`
+or `1H`, not the whole `crypto` tag (markets on listings or decisions stay);
+"bought" means at least `skill_min_position_cash`; the score rises by 5
+instead of 10 per standard deviation; a timing window is at most 0.1 (24
+hours) or 0.3 (72 hours) of the market's lifetime. Measured on the
+development data (three days of trades, 2026-12-15 to 2026-12-17): the first
+two changes reduce the skill signals from 78 to 11; under the old timing
+rule 214 of 216 resolved insider signals with a known market start had the
+full timing points, under the new rule 152 of 168 (48 fall below the storage
+threshold).
+
 ### Made by the planner, not confirmed by the owner
 
 Each of these can be changed before or during implementation. Changing one
@@ -300,8 +324,23 @@ A candidate whose wallet has no stats, or stats older than 24 hours, gets
 | Concentration | `distinct_markets` up to 3 / up to 10 | 20 / 10 |
 | Long shot | average buy price (`buy_cash / buy_shares`) up to 0.20 / 0.40 / 0.60 | 20 / 12 / 5 |
 | Size | net cash at least 50,000 / 20,000 / 5,000 | 15 / 10 / 5 |
-| Timing | share of buy cash within 24 hours before `resolved_at` at least 0.5; else within 72 hours at least 0.5; unresolved: 0 | 10 / 5 |
+| Timing | share of buy cash within the short window before `resolved_at` at least 0.5; else within the long window at least 0.5; unresolved or lifetime unknown: 0 | 10 / 5 |
 | Funding | deposits in the 48 hours before the first fill at least 0.8 times buy cash | 10 |
+
+Timing windows. The short window is 24 hours and the long one 72 hours, but
+each is at most a share of the market's lifetime (`resolved_at` minus
+`start_date`): 0.1 for the short and 0.3 for the long window. A market of at
+least 10 days has the full windows; in a market of 24 hours they are its
+last 2.4 and 7.2 hours, so that a buy is not "shortly before the resolution"
+merely because the market is short. A market without a start date (not yet
+described by the enrich loop, or unknown to the market API), or whose start
+date is not before its resolution, has no lifetime: the feature gives no
+points and no reason. A position is not evaluated again when its market's
+start date arrives; `--full` does that. The reason names the window and,
+when it was cut, the lifetime. Gamma's start date is when the market was
+created: the 5 minute markets are created about 24 hours before they
+resolve (median 24.1 hours on 2026-12-22), so their windows are 2.4 and 7.2
+hours, not seconds.
 
 Fresh wallet without a join date. The API reports `join_date: null` for some
 wallets (25 of 620 fetched on 2026-12-17; 24 of them had more distinct
@@ -322,14 +361,27 @@ threshold of 30: lost positions disappear from the list unless a reviewer
 already changed their status.
 
 Abnormally successful wallet (`detector = skill`, one signal per wallet).
-Take the wallet's resolved tokens with `final_price` 0 or 1, net shares above
-0 and `buy_cash >= 100`; keep one per event (largest `buy_cash`). With `p` the
+Two kinds of markets are left out first, because a high win rate there has
+an ordinary explanation. Markets with one of the tags in
+`skill_excluded_tags` (`up-or-down`, `crypto-prices`, `5M`, `15M`, `1H`;
+exact slugs): their result follows a public price within minutes or hours,
+so the fastest trader wins. And markets in which the wallet bought more
+than one outcome, each for at least `buy_cash >= 100`, whether or not it
+sold again: that is market making or arbitrage, not a bet on one result. A
+market without tags (not yet described) cannot be recognised and counts.
+From the rest take the wallet's resolved tokens with `final_price` 0 or 1,
+net shares above 0 and `buy_cash >= 100`; keep one per event (largest
+`buy_cash`). With `p` the
 average buy price of each: `expected = sum(p)`, `variance = sum(p * (1 - p))`,
 `z = (wins - expected) / sqrt(variance)`. Events are Gamma event ids; a market
 without one counts as its own event. Signal when positions are at least
 20, `z >= 3.0` and profit (`net_shares * final_price - (buy_cash -
 sell_cash)`, summed over the kept positions) is at least 5000. Score: `50 +
-10 * (z - 3)`, where 3 is the `z` threshold setting, clamped to 0..100.
+5 * (z - 3)`, where 3 is the `z` threshold setting, clamped to 0..100: 70
+(severity `high`) at `z = 7`, 100 from `z = 13`. With 10 per standard
+deviation every wallet from `z = 8` scored 100 (three of the first three on
+2026-12-22, at 8.0, 10.4 and 13.0). The last reason of a signal says which
+markets are not counted.
 
 Wash and self trading (`detector = wash_self` and `wash_pair`, one signal per
 pair and day), from `pair_daily` summed over markets for a completed UTC day:
